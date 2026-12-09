@@ -27,7 +27,10 @@ async function fixture(t, { issueTypes, ...overrides } = {}) {
       if (route.endsWith('/priorities')) return json([{ id: 8, name: 'Normal' }]);
       if (route.endsWith('/categories')) return json([{ id: 31, name: 'frontend' }, { id: 42, name: 'backend' }]);
       if (route.endsWith('/users')) return json([{ id: 63, name: 'QA', mailAddress: 'private@example.test' }, { id: 64, name: 'Dev' }]);
-      if (route.endsWith('/attachment')) return json({ id: 9 });
+      if (route.endsWith('/attachment')) {
+        seen.at(-1).bytes = Buffer.from(await options.body.get('file').arrayBuffer());
+        return json({ id: 9 });
+      }
       const foundIssue = { id: 51, projectId: 3, issueKey: 'DEMO-51', summary: '手机布局问题', description: '官网已创建的内容', updated: '2026-11-07T00:00:00Z' };
       if (route.endsWith('/issues') && options.method === 'GET') return json([foundIssue]);
       if (route.endsWith('/issues/DEMO-51')) return json(foundIssue);
@@ -43,6 +46,195 @@ async function fixture(t, { issueTypes, ...overrides } = {}) {
   t.after(async () => { await app.close(); await rm(root, { recursive: true, force: true }); });
   return { ...app, root, filename, seen, get: route => app.dispatch('GET', `/api/${route}`), post: (route, body = {}) => app.dispatch('POST', `/api/${route}`, body) };
 }
+
+test('旧稿同名附件在复核、编辑、预览与创建时保留各自名称和内容', async t => {
+  const app = await fixture(t);
+  const header = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const files = [];
+  for (const folder of ['first', 'second']) {
+    await mkdir(path.join(app.root, folder));
+    const file = path.join(app.root, folder, 'screen.png');
+    await writeFile(file, Buffer.concat([header, Buffer.from(folder)]));
+    files.push(file);
+  }
+  await mkdir(path.join(app.root, 'drafts'));
+  const old = { version: 1, summary: '【要件検討/設計/UI/Frontend/Backend】显示', description: '## 現状\n证据', attachments: files, unknowns: ['本机核对'] };
+  await saveJson(path.join(app.root, 'drafts', 'legacy.json'), old);
+  const { draft } = await app.get('drafts/legacy');
+  assert.deepEqual(draft.attachments.map(file => file.name), ['screen.png', 'screen-2.png']);
+  assert.equal(draft.screenshotReview.reason, null);
+
+  const { duplicateOf } = await app.post('upload', { name: 'other.png', image: true, data: (await readFile(files[1])).toString('base64'),
+    compareDraftId: 'legacy', compareIndices: [0, 1] });
+  assert.equal(duplicateOf, 'screen-2.png');
+  const preview = await app.post('create/preview', { id: 'legacy' });
+  assert.equal(preview.summary, '显示');
+  assert.deepEqual(preview.attachments.map(file => file.name), ['screen.png', 'screen-2.png']);
+  assert.notEqual(preview.attachments[0].digest, preview.attachments[1].digest);
+  assert.equal(preview.description, '## 現状\n证据\n\n![image][screen.png]\n\n![image][screen-2.png]');
+  const edit = await app.post('draft/edit', { id: 'legacy', summary: draft.summary, description: preview.description, files: [{ index: 1 }] });
+  assert.deepEqual(edit.draft.attachments, [{ name: 'screen-2.png' }]);
+  assert(!edit.draft.description.includes('[screen.png]'));
+  assert(edit.draft.description.includes('[screen-2.png]'));
+
+  await writeFile(files[1], Buffer.concat([header, Buffer.from('changed')]));
+  await assert.rejects(app.post('create', { id: 'legacy', fingerprint: preview.fingerprint }), /重新预览/);
+  assert(!app.seen.some(item => item.method === 'POST'));
+  const latest = await app.post('create/preview', { id: 'legacy' });
+  await app.post('create', { id: 'legacy', fingerprint: latest.fingerprint });
+  const posted = app.seen.find(item => item.route.endsWith('/issues')).body;
+  assert.equal(posted.get('description'), latest.description);
+  assert.equal(posted.get('summary'), latest.summary);
+  const parts = app.seen.filter(item => item.route.endsWith('/attachment'));
+  for (const [i, part] of parts.entries()) {
+    assert.equal(part.body.get('file').name, latest.attachments[i].name);
+    assert.deepEqual(part.bytes, await readFile(files[i]));
+  }
+  assert.deepEqual(JSON.parse(await readFile(path.join(app.root, 'drafts', 'legacy.json'), 'utf8')), old);
+});
+
+test('旧截图按段落原位匹配，逐处核对重名后复制与提交预览一致', async t => {
+  const app = await fixture(t);
+  const image = i => Buffer.from([137,80,78,71,13,10,26,10,i]);
+  await mkdir(path.join(app.root, 'drafts'));
+  const files = [];
+  for (const [i, name] of ['Screen.png', 'screen.png'].entries()) {
+    const dir = path.join(app.root, String(i));
+    await mkdir(dir);
+    files.push(path.join(dir, name));
+    await writeFile(files[i], image(i));
+  }
+  const sourceRef = '![原票][missing.png]', url = 'https://fixture.backlog.com/view/DEMO-84';
+  const old = { version: 1, summary: '【Frontend】修正导出', category: 'backend', textFormattingRule: 'backlog', unknowns: [],
+    references: { issue: { key: 'DEMO-84', url, summary: '关联票', description: sourceRef } },
+    attachments: files, description: ['## 現状', '![当前][Screen.png]', sourceRef, '## 期待', '![目标][screen.png]'].join('\n') };
+  await saveJson(path.join(app.root, 'drafts', 'case.json'), old);
+  const selected = (await app.get('drafts/case')).draft;
+  assert.equal(selected.imageBindings, undefined);
+  assert.equal(selected.description, old.description.replace('[目标][screen.png]', '[目标][screen-2.png]'));
+  const p = await app.post('create/preview', { id: 'case' });
+  assert.match(p.titleWarning, /backend.*Frontend/); assert.equal(selected.titleWarning, p.titleWarning);
+  assert.equal(p.description, selected.description.replace(sourceRef, `（截图见原票 ${url}）`));
+  assert.equal((await app.post('draft/copy', { id: 'case' })).description, p.description);
+  const next = (await app.post('draft/edit', { id: 'case', summary: '修改', description: selected.description })).draft;
+  assert.equal(next.description, selected.description);
+  // Both source files now have the exact same basename and two distinct occurrences.
+  const same = path.join(app.root, '0', 'screen.png');
+  await rename(files[0], same);
+  const ambiguous = { ...old, textFormattingRule: 'markdown', attachments: [same, files[1]],
+    description: old.description.replace('Screen.png', 'screen.png') + '\n`#image(screen.png)`' };
+  await saveJson(path.join(app.root, 'drafts', 'ambiguous.json'), ambiguous);
+  const { draft: pending } = await app.get('drafts/ambiguous');
+  assert.deepEqual(pending.imageBindings.map(({ line, section, candidates }) => [line, section, candidates]), [
+    [2, '## 現状', [0, 1]], [5, '## 期待', [0, 1]],
+  ]);
+  for (const i of [0, 1]) assert.equal((await app.get('image-option/ambiguous/' + i)).url, 'data:image/png;base64,' + image(i).toString('base64'));
+  for (const route of ['create/preview', 'create', 'draft/copy']) await assert.rejects(app.post(route, { id: 'ambiguous' }), /逐处核对/);
+  for (const choices of [[0], [1, -1], [0, 1, 0]]) await assert.rejects(app.post('draft/resolve-images', { id: 'ambiguous', choices }), /核对/);
+  const choices = [1, 0];
+  const copyOnly = await app.post('draft/copy', { id: 'ambiguous', choices });
+  const { draft: fixed } = await app.post('draft/resolve-images', { id: 'ambiguous', choices });
+  assert.equal(fixed.revisionOf, 'ambiguous'); assert.equal(fixed.imageBindings, undefined);
+  const final = await app.post('create/preview', { id: fixed.id });
+  assert.equal(final.description, '## 現状\n![当前][screen-2.png]\n（截图见原票 ' + url + '）\n## 期待\n![目标][screen.png]\n`#image(screen.png)`');
+  assert.equal(copyOnly.description, final.description);
+  await app.post('create', { id: fixed.id, fingerprint: final.fingerprint });
+  assert.equal(app.seen.find(call => call.route.endsWith('/issues')).body.get('description'), final.description);
+  assert.equal((await app.post('draft/copy', { id: fixed.id })).description, final.description);
+  assert.deepEqual(JSON.parse(await readFile(path.join(app.root, 'drafts', 'ambiguous.json'))), ambiguous);
+});
+
+test('离线复制采用旧稿记法并说明，当前项目可读时使用项目的正文记法', async t => {
+  const app = await fixture(t), file = path.join(app.root, 'image.png');
+  await writeFile(file, Buffer.from([137,80,78,71,13,10,26,10]));
+  await mkdir(path.join(app.root, 'drafts'));
+  await saveJson(path.join(app.root, 'drafts', 'offline.json'), { version: 1, summary: '标题', unknowns: [],
+    description: '* 現状\n#image(image.png)', attachments: [file], textFormattingRule: 'backlog' });
+  const online = await app.post('draft/copy', { id: 'offline' });
+  assert.equal(online.description, '* 現状\n![image][image.png]'); assert.equal(online.warning, undefined);
+  await writeFile(app.filename, '{}');
+  const offline = await app.post('draft/copy', { id: 'offline' });
+  assert.match(offline.warning, /本地草稿格式/); assert.equal(offline.description, '* 現状\n#image(image.png)');
+});
+
+test('原票的截图名不能被本地截图自动分配的别名占用', async t => {
+  const app = await fixture(t);
+  const files = [];
+  for (const [i, name] of ['Screen.png', 'screen.png'].entries()) {
+    const dir = path.join(app.root, String(i));
+    await mkdir(dir);
+    files.push(path.join(dir, name));
+    await writeFile(files[i], Buffer.from([137,80,78,71,13,10,26,10,i]));
+  }
+  const url = 'https://fixture.backlog.com/view/DEMO-84';
+  const issue = { key: 'DEMO-84', summary: '原票', url, description: '#image(screen-2.png)' };
+  const description = '## 现状\n![A][Screen.png]\n![B][screen.png]\n## 原票对照\n![对照][screen-2.png]';
+  await mkdir(path.join(app.root, 'drafts'));
+  await saveJson(path.join(app.root, 'drafts', 'legacy.json'), { version: 1, summary: '对照', description, unknowns: [], attachments: files, references: { issue } });
+  const { draft } = await app.get('drafts/legacy');
+  const { draft: edited } = await app.post('draft/edit', { id: draft.id, summary: '核对', description: draft.description });
+  for (const id of [draft.id, edited.id]) {
+    const p = await app.post('create/preview', { id });
+    const name = p.attachments[1].name;
+    assert.equal(name, 'screen-3.png');
+    assert.equal(p.description, '## 现状\n![A][Screen.png]\n![B][' + name + ']\n## 原票对照\n（截图见原票 ' + url + '）');
+    assert.equal((await app.post('draft/copy', { id })).description, p.description);
+  }
+  const preview = await app.post('create/preview', { id: edited.id });
+  await app.post('create', { id: edited.id, fingerprint: preview.fingerprint });
+  assert.equal(app.seen.find(req => req.route.endsWith('/issues')).body.get('description'), preview.description);
+  assert.deepEqual(app.seen.filter(req => req.route.endsWith('/attachment')).map(req => req.body.get('file').name), ['Screen.png', 'screen-3.png']);
+});
+
+test('同名截图丢失后可移除失效项，保留的截图仍在选定段落', async t => {
+  const app = await fixture(t);
+  const files = ['missing', 'kept', 'other'].map(dir => path.join(app.root, dir, 'screen.png'));
+  for (const file of files.slice(1)) {
+    await mkdir(path.dirname(file));
+    await writeFile(file, Buffer.from([137,80,78,71,13,10,26,10]));
+  }
+  await mkdir(path.join(app.root, 'drafts'));
+  const old = { version: 1, summary: '修正', unknowns: [], attachments: files, description: '## 现状\n![原图][screen.png]\n## 期待\n![期望][screen.png]' };
+  await saveJson(path.join(app.root, 'drafts', 'repair.json'), old);
+  const edit = { id: 'repair', summary: '修正', description: '## 现状\n移除缺失截图。\n## 期待\n![期望][screen.png]' };
+  await assert.rejects(app.post('draft/edit', { ...edit, files: [{ index: 1 }, { index: 2 }] }), /核对/);
+  const mapped = (await app.post('draft/resolve-images', { id: 'repair', choices: [1, 2] })).draft;
+  const two = (await app.post('draft/edit', { id: mapped.id, summary: mapped.summary, description: mapped.description, files: [{ index: 1 }, { index: 2 }] })).draft;
+  assert.equal((await app.post('create/preview', { id: two.id })).description, '## 现状\n![原图][screen-2.png]\n## 期待\n![期望][screen-3.png]');
+  const { draft } = await app.post('draft/edit', { ...edit, files: [{ index: 1 }] });
+  assert.equal(draft.description, edit.description.replace('[期望][screen.png]', '[期望][screen-2.png]'));
+  assert.deepEqual(draft.attachments, [{ name: 'screen-2.png' }]);
+  assert.equal((await app.post('create/preview', { id: draft.id })).description, draft.description);
+  assert.deepEqual(JSON.parse(await readFile(path.join(app.root, 'drafts', 'repair.json'))), old);
+});
+
+test('丢失普通附件时单独提供已保存正文，提交预览仍检查附件', async t => {
+  const app = await fixture(t), description = '## 现状\r\n保留原文。';
+  await mkdir(path.join(app.root, 'drafts'));
+  await saveJson(path.join(app.root, 'drafts', 'lost.json'), { version: 1, summary: '保留', description, unknowns: [], attachments: [path.join(app.root, 'lost.txt')] });
+  const copy = await app.post('draft/copy', { id: 'lost' });
+  assert.equal(copy.savedDescription, description); assert.equal(copy.description, undefined);
+  assert.match(copy.warning, /附件/);
+  await assert.rejects(app.post('create/preview', { id: 'lost' }), { code: 'ENOENT' });
+});
+
+test('离线旧稿按正文中的图片记法判断格式，忽略列表和代码示例', async t => {
+  const app = await fixture(t), file = path.join(app.root, 'demo.png');
+  await writeFile(app.filename, '{}'); await mkdir(path.join(app.root, 'drafts'));
+  await writeFile(file, Buffer.from([137,80,78,71,13,10,26,10]));
+  const inputs = [
+    ['## 现状\n* 步骤\n![实际][demo.png]', '![实际][demo.png]'],
+    ['## 现状\n* 步骤\n`#image(example.png)`', '![image][demo.png]'],
+    ['* 現状\n#image(demo.png)', '#image(demo.png)'],
+  ];
+  for (const [i, [description, tag]] of inputs.entries()) {
+    const id = 'offline-' + i;
+    await saveJson(path.join(app.root, 'drafts', id + '.json'), { version: 1, summary: id, description, unknowns: [], attachments: [file] });
+    const copy = await app.post('draft/copy', { id });
+    assert(copy.description.includes(tag));
+    if (description.includes(tag)) assert.equal(copy.description, description);
+  }
+});
 
 test('关联票截图改用原票链接，修改草稿只在明确选择时重发资料快照', async t => {
   const app = await fixture(t);

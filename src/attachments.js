@@ -1,4 +1,7 @@
-import { open, realpath, stat } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFile, mkdir, mkdtemp, open, realpath, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { bodyHeadings, codeLayout } from './templates.js';
 
@@ -13,21 +16,86 @@ export function imageMime(bytes) {
   if (/^GIF8[79]a$/.test(bytes.toString('ascii', 0, 6))) return 'image/gif';
 }
 
-export async function attachmentImages(attachments, { includeGif = true } = {}) {
+export const unreadableAttachment = error => ['ENOENT', 'ENOTDIR', 'EISDIR', 'EACCES', 'EPERM'].includes(error.code);
+
+export async function attachmentImages(attachments, { includeGif = true, includeUnavailable = false } = {}) {
   const images = [];
   for (const file of attachments) {
-    const handle = await open(file, 'r');
+    let handle;
     try {
+      handle = await open(file, 'r');
       const { buffer, bytesRead } = await handle.read(Buffer.alloc(12), 0, 12, 0);
       const mime = imageMime(buffer.subarray(0, bytesRead));
       if (mime && (includeGif || mime !== 'image/gif')) images.push(file);
-    } finally { await handle.close(); }
-  }
-  for (const file of images) {
-    const name = path.basename(file);
-    if (attachments.filter(item => path.basename(item) === name).length > 1) throw new Error(`图片附件同名，无法准确引用：${name}。请重命名后重试`);
+    } catch (error) {
+      if (!includeUnavailable || !unreadableAttachment(error)) throw error;
+      images.push(file); // Its original reference is still a candidate when repairing a legacy draft.
+    } finally { await handle?.close(); }
   }
   return images;
+}
+
+// Preserve explicit names from saved revisions and reserve every original basename
+// before assigning suffixes, so an existing "image-2.png" keeps its reference.
+export function attachmentNames(files, preferred, sourceDescription) {
+  const names = files.map((file, index) => preferred?.[index] ?? path.basename(file));
+  const key = name => name.trim().normalize('NFC').toLowerCase();
+  const reserved = new Set(names.map(key));
+  if (reserved.size === names.length) return names;
+  for (const name of imageTagNames(sourceDescription || '')) reserved.add(key(name));
+  const used = new Set();
+  return names.map(name => {
+    let candidate = name;
+    const ext = path.extname(name), stem = path.basename(name, ext);
+    if (used.has(key(name))) {
+      let i = 1;
+      do {
+        i++;
+        candidate = `${stem}-${i}${ext}`;
+        if (Buffer.byteLength(candidate) > 255) candidate = `attachment-${i}${ext}`;
+        if (Buffer.byteLength(candidate) > 255) candidate = `attachment-${i}`;
+      } while (reserved.has(key(candidate)));
+    }
+    used.add(key(candidate));
+    reserved.add(key(candidate));
+    return candidate;
+  });
+}
+
+export function draftAttachmentNames(draft) {
+  return attachmentNames(draft.attachments, draft.attachmentNames, draft.references?.issue?.description);
+}
+
+export async function attachmentDigest(file) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+export async function withAttachmentSnapshot(draft, use) {
+  if (!draft.attachments.length) return use([], []);
+  const directory = await mkdtemp(path.join(tmpdir(), 'ticket-attachments-'));
+  try {
+    const names = draftAttachmentNames(draft), files = [];
+    for (const [i, source] of draft.attachments.entries()) {
+      if (!(await stat(source)).isFile()) throw new Error(`附件不是文件：${source}`);
+      const slot = path.join(directory, String(i));
+      await mkdir(slot);
+      const file = path.join(slot, names[i]);
+      await copyFile(source, file);
+      files.push(file);
+    }
+    const images = new Set(await attachmentImages(files));
+    return await use(files, draft.attachments.filter((_, i) => images.has(files[i])));
+  } finally { await rm(directory, { recursive: true, force: true }); }
+}
+
+export async function deliveryContent(draft, rule, knownImages) {
+  const names = draftAttachmentNames(draft);
+  const imageFiles = new Set(knownImages ?? await attachmentImages(draft.attachments));
+  draft = await resolveLegacyImages(draft, undefined, imageFiles);
+  const images = names.filter((_, index) => imageFiles.has(draft.attachments[index]));
+  return { description: draftDescriptionForBacklog(draft, images, rule), names, images };
 }
 
 export async function inspectScreenshotReview(attachments) {
@@ -79,8 +147,71 @@ function mapIssueImageTags(description, replace) {
   return lines.map((line, index) => {
     if (markdown.has(index) || backlog.has(index)) return line;
     return line.replace(/(`+)(.*?)\1|!\[[^\]]*\]\[([^\]]+)\]|#image\(([^)]+)\)/g,
-      (tag, ticks, _literal, markdownName, backlogName) => ticks ? tag : replace(tag, markdownName ?? backlogName));
+      (tag, ticks, _literal, markdownName, backlogName, offset) => ticks ? tag : replace(tag, markdownName ?? backlogName, index, offset));
   }).join(description.includes('\r\n') ? '\r\n' : '\n');
+}
+
+export function imageTagNames(description) {
+  const names = new Set();
+  mapIssueImageTags(description, (tag, name) => { names.add(name); return tag; });
+  return names;
+}
+
+export function localImageFormat(draft) {
+  if (draft.textFormattingRule) return draft.textFormattingRule;
+  const formats = new Set();
+  mapIssueImageTags(draft.description, tag => {
+    formats.add(tag.startsWith('![') ? 'markdown' : 'backlog');
+    return tag;
+  });
+  if (formats.size === 1) return [...formats][0];
+  if (bodyHeadings(draft.description, 'markdown').length) return 'markdown';
+  // A single asterisk and a space is also a Markdown list item.
+  const wikiHeading = bodyHeadings(draft.description, 'backlog').some(({ title }) => /^\*{2,6}\s+|^\*[^*\s]/.test(title));
+  return wikiHeading ? 'backlog' : 'markdown';
+}
+
+// A legacy reference names the original file. Preserve its location and alt text,
+// and ask for a choice per occurrence when the original name identifies two images.
+export async function legacyImageReferences(draft, choices = [], knownImages) {
+  if (!Array.isArray(choices)) throw new Error('请逐处选择同名截图。');
+  const names = draftAttachmentNames(draft);
+  const originals = draft.attachmentNames ?? draft.attachments.map(file => path.basename(file));
+  const bindings = [], renames = new Map();
+  if (!names.some((name, i) => name !== originals[i])) return { draft, bindings, renames };
+  if (!/!\[|#image\(/.test(draft.description)) return { draft: { ...draft, attachmentNames: names }, bindings, renames };
+  const files = new Set(knownImages ?? await attachmentImages(draft.attachments, { includeUnavailable: true }));
+  const candidates = names.map((name, index) => ({ index, name, original: originals[index] }))
+    .filter(({ index }) => files.has(draft.attachments[index]));
+  const lines = draft.description.split(/\r?\n/);
+  const headings = bodyHeadings(draft.description, draft.textFormattingRule);
+  const key = name => name.trim().normalize('NFC').toLowerCase();
+  const sourceNames = imageTagNames(draft.references?.issue?.description || '');
+  const description = mapIssueImageTags(draft.description, (tag, name, line, offset) => {
+    let matches = candidates.filter(file => file.original === name);
+    if (!matches.length && sourceNames.has(name)) return tag;
+    if (!matches.length) matches = candidates.filter(file => key(file.original) === key(name));
+    if (!matches.length) return tag;
+    let match = matches[0];
+    if (matches.length > 1) {
+      const choice = choices[bindings.length];
+      bindings.push({ name, line: line + 1, column: offset + 1, section: headings.findLast(h => h.line <= line)?.title, context: lines[line],
+        candidates: matches.map(file => file.index) });
+      match = matches.find(file => file.index === choice);
+    }
+    if (!match || match.name === name) return tag;
+    if (matches.length === 1) renames.set(name, match.name);
+    return tag.slice(0, -(name.length + 1)) + match.name + tag.at(-1);
+  });
+  return { draft: { ...draft, description, attachmentNames: names }, bindings, renames };
+}
+
+export async function resolveLegacyImages(draft, choices = [], knownImages) {
+  const plan = await legacyImageReferences(draft, choices, knownImages);
+  if (plan.bindings.length !== choices.length || plan.bindings.some((binding, i) => !binding.candidates.includes(choices[i]))) {
+    throw new Error('请先在工作台逐处核对同名截图，再使用这份正文。');
+  }
+  return plan.draft;
 }
 
 export function linkSourceIssueImages(description, url, shouldLink = () => true) {
@@ -169,15 +300,26 @@ export function inlineImageDescription(description, images, rule, previousDescri
     const [reference, alternate] = rule === 'markdown' ? [markdown, backlog] : [backlog, markdown];
     // Convert references if the project's formatting rule changed since drafting.
     let found = false;
-    const convert = new RegExp(alternate.source, 'g');
+    const tags = new RegExp('(`+).*?\\1|' + reference.source + '|' + alternate.source, 'g');
     for (let i = 0; i < lines.length; i++) {
       if (code.has(i)) continue;
-      if (alternate.test(lines[i])) { lines[i] = lines[i].replace(convert, () => tag); converted = true; }
-      if (reference.test(lines[i])) found = true;
+      lines[i] = lines[i].replace(tags, (match, ticks) => {
+        if (ticks) return match;
+        found = true;
+        if (reference.test(match)) return match;
+        converted = true;
+        return tag;
+      });
     }
     if (found) continue;
-    const oldIndex = old.lines.findIndex((line, i) => !old.code.has(i) && (reference.test(line) || alternate.test(line)));
-    missing.push({ tag: oldIndex >= 0 ? old.lines[oldIndex].match(reference)?.[0] ?? tag : tag, oldIndex });
+    let oldTag = tag;
+    const oldIndex = old.lines.findIndex((line, i) => {
+      if (old.code.has(i)) return false;
+      const match = [...line.matchAll(tags)].find(item => !item[1]);
+      if (match && reference.test(match[0])) oldTag = match[0];
+      return !!match;
+    });
+    missing.push({ tag: oldTag, oldIndex });
   }
   if (!missing.length) return converted ? lines.join(newline) : description;
   const headings = bodyHeadings(lines.join(newline), rule);

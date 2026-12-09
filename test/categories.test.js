@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import { listCategories, resolveCategory, categorySummary, selectedProjectCategory, withProjectCategory, rememberProjectCategory } from '../src/backlog.js';
+import { listCategories, resolveCategory, categorySummary, titleCategoryWarning, selectedProjectCategory, withProjectCategory, rememberProjectCategory } from '../src/backlog.js';
 import { exampleConfig, loadConfig, credentialFile } from '../src/config.js';
 import { generateDraft, validateDraft } from '../src/draft.js';
 import { runChat } from '../src/chat.js';
@@ -12,6 +12,16 @@ const config = { ...exampleConfig, model: { ...exampleConfig.model, name: 'fixtu
 const categories = [{ id: 41, name: 'frontend' }, { id: 72, name: 'backend' }, { id: 98, name: 'UI・UX' }];
 const json = data => ({ ok: true, json: async () => data });
 const env = { OPENAI_API_KEY: 'MODEL_FIXTURE_SECRET', BACKLOG_API_KEY: 'BACKLOG_FIXTURE_SECRET' };
+test('仅在分类和独立的负责方标题标签相反时提示', () => {
+  for (const [category, opposite] of [['backend', 'Frontend'], ['Frontend', 'BACKEND']]) {
+    const raw = `【UI】【${opposite}】修正`;
+    assert(titleCategoryWarning(categorySummary(raw, category), category)?.includes(`【${opposite}】`));
+  }
+  for (const [title, category] of [['【Frontend/Backend】共同修正', 'backend'], ['【設計】调整', 'frontend'],
+    ['【Frontend】说明', undefined], ['【Frontend】说明', 'UI'], ['正文涉及【Frontend】', 'backend']]) {
+    assert.equal(titleCategoryWarning(categorySummary(title, category), category), undefined);
+  }
+});
 async function directory(t) { const root = await mkdtemp(path.join(tmpdir(), 'ticket-categories-')); t.after(() => rm(root, { recursive: true, force: true })); return root; }
 
 test('分类直接读取项目カテゴリー，只接受有效ID和名称，拒绝伪造或重名选择', async () => {

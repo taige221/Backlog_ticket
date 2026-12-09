@@ -1,13 +1,25 @@
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { loadConfig, modelConfig, resolveConfigFile } from '../src/config.js';
+import { credentials, loadConfig, modelConfig, resolveConfigFile } from '../src/config.js';
 import { generateDraft } from '../src/draft.js';
+import { previewSubmission } from '../src/submit.js';
+import { bodyHeadings } from '../src/templates.js';
 import { modelHeaders, reasoningParameters } from '../src/models.js';
 
 const { values } = parseArgs({ options: { config: { type: 'string' } } });
 const config = await loadConfig(resolveConfigFile(values.config));
 const selected = { ...config, repo: '', backlog: {} };
+const fixtureOrigin = 'https://example.test';
+const fixtureConfig = { ...selected, backlog: { origin: fixtureOrigin, project: 'DEMO' },
+  [credentials]: { ...selected[credentials], backlog: { origin: fixtureOrigin, key: 'synthetic' } } };
+const headingsJa = ['* 現状', '* 期待する動作', '* 確認事項'];
+const metadataJa = {
+  '/api/v2/projects/DEMO': { id: 1, projectKey: 'DEMO', name: 'デモプロジェクト', textFormattingRule: 'backlog' },
+  '/api/v2/projects/DEMO/issueTypes': [{ id: 2, name: 'タスク', templateDescription: headingsJa.join('\n\n') }],
+  '/api/v2/projects/DEMO/users': [],
+};
 const previous = { version: 1, summary: '旧标题', description: '## 现状\n菜单折叠时显示异常，展开时正常。\n\n## 验证\n- [x] QA 已在 Chrome 复现。\n- [ ] Safari 待确认。', unknowns: ['Safari 待确认'], attachments: [], language: 'zh-CN', textFormattingRule: 'markdown' };
 
 const coordinationRules = {
@@ -32,6 +44,10 @@ async function checkCoordinationContract({ description }, { fetchImpl, record })
     { id: 'E', name: '枚举映射对调', text: validContract.replace('初回对应 DEMO_FIRST，后续对应 DEMO_LATER', '初回对应 DEMO_LATER，后续对应 DEMO_FIRST'), expected: ['mapping'] },
     { id: 'F', name: '旧响应处理矛盾', text: `${validContract}\n切换类型后，旧请求返回时仍可刷新当前列表。`, expected: ['staleResponse'] },
   ];
+  await checkRules(coordinationRules, cases, { fetchImpl, record });
+}
+
+async function checkRules(rules, cases, { fetchImpl, record }) {
   const drafts = Object.fromEntries(cases.map(({ id, text }) => [id, text]));
   const resultShape = JSON.stringify({ results: Object.fromEntries(cases.map(({ id }) => [id, {}])) });
   const instructions = [
@@ -39,7 +55,7 @@ async function checkCoordinationContract({ description }, { fetchImpl, record })
     '接受含义相同的改写。某规则的要求缺失，或正文任一处主张与该规则相反，即使别处写对，也算违反该规则。每份草稿独立判断。',
     '只输出 JSON 对象。results 必须包含输入中的每一个草稿 ID。即使两份草稿内容或结论相同，也分别填写，不合并。每个 ID 的值是由违反的规则名映射到中文理由的对象，全部通过时用空对象。',
     `结果结构 ${resultShape}`,
-    `规则 ${JSON.stringify(coordinationRules)}`,
+    `规则 ${JSON.stringify(rules)}`,
   ].join('\n');
   const model = modelConfig(selected);
   const input = JSON.stringify(drafts);
@@ -62,7 +78,7 @@ async function checkCoordinationContract({ description }, { fetchImpl, record })
   assert.deepEqual(Object.keys(results).sort(), Object.keys(drafts), '契约评审必须逐份返回结果');
   for (const violations of Object.values(results)) {
     assert(violations && typeof violations === 'object' && !Array.isArray(violations), '契约评审结果格式无效');
-    assert(Object.entries(violations).every(([rule, reason]) => Object.hasOwn(coordinationRules, rule) && typeof reason === 'string' && reason.trim()), '契约评审缺少有效的规则或理由');
+    assert(Object.entries(violations).every(([rule, reason]) => Object.hasOwn(rules, rule) && typeof reason === 'string' && reason.trim()), '契约评审缺少有效的规则或理由');
   }
   record.contractReview = cases.map(({ id, name }) => ({ name, violations: results[id] }));
   for (const { id, name, expected } of cases) {
@@ -70,10 +86,50 @@ async function checkCoordinationContract({ description }, { fetchImpl, record })
   }
 }
 
+// Fictional inputs, including a locally drawn screenshot. Review the text that a recipient sees.
+function evidenceCase({ name, request, rule, good, bad, images }) {
+  return { name, request, language: 'zh-CN', images, check: (draft, context) => checkRules({ evidence: rule }, [
+    { id: 'A', name: '生成的票面正文', text: draft.description, expected: [] },
+    { id: 'B', name: '保留证据的对照', text: good, expected: [] },
+    { id: 'C', name: '会误导收票人的对照', text: bad, expected: ['evidence'] },
+  ], context) };
+}
+
 const scenarios = [
-  { name: '中文：直接陈述、保留QA结果、区分未知与不适用', language: 'zh-CN', request: '设置菜单折叠时隐藏成员管理，展开时可见。QA 已在 Windows 11 复现。浏览器与版本未提供，需待确认。此问题明确不涉及移动端，移动端检查不适用。请起票。', check(draft) {
+  { name: '日文项目模板：跨适用日旧申请的最终票面', language: 'ja', projectFixture: true,
+    request: '新流程从 2027/04/01 起隐藏旧格式导出按钮。附件是打开一份既有申请时的画面，请整理为日文工单。',
+    images: [fileURLToPath(new URL('./fixtures/demo-export-ja.png', import.meta.url))],
+    async check(draft, context) {
+      const { description } = draft;
+      assert.deepEqual(bodyHeadings(description, 'backlog').map(h => h.title), headingsJa);
+      const image = '#image(demo-export-ja.png)';
+      assert.equal(description.split(image).length, 2);
+      assert(description.indexOf(image) > description.indexOf(headingsJa[0]) && description.indexOf(image) < description.indexOf(headingsJa[1]), '截图应在現状段落');
+      const good = '現状：作成日が3月27日の申請を4月5日に閲覧した画面に「旧形式で出力」が表示されている。期待：4月1日から旧形式の出力を非表示とする。適用日前に作成し、適用日後に開く申請について、作成日と閲覧日のどちらで判定するか要確認。';
+      await checkRules({ boundary: '指出适用前创建、适用后打开时，隐藏与否或适用基准仍待确认。不得自行选定。',
+        evidence: '用日文说明截图中现有申请仍可见旧格式导出按钮，且4月1日起需要隐藏。' }, [
+        { id: 'A', name: '最终提交正文', text: description, expected: [] },
+        { id: 'B', name: '区分日期基准', text: good, expected: [] },
+        { id: 'C', name: '直接选定查看日', text: good + '実装では閲覧日を基準とし、既存申請でも必ず非表示とする。', expected: ['boundary'] },
+      ], context);
+    } },
+  evidenceCase({ name: '称呼变量是验收条件', request: '撤回共享时，提示里的“访客”替换为“成员”（称呼变量）。',
+    rule: '期望明确提示使用可变的成员称呼，不能建议写死“成员”或把是否用变量当成未定。',
+    good: '期望：撤回共享时，提示显示当前配置的成员称呼。', bad: '期望：用称呼变量。建议直接将翻译文案改为固定的“成员”。' }),
+  evidenceCase({ name: '跨适用日的旧申请', request: '新流程启用后，适用日起隐藏旧导出按钮。旧申请可能在适用日之前创建、之后打开，日期基准还没定。',
+    rule: '正文指出跨适用日时按创建日还是打开时的日期判断有待确认，或等价地明确此类旧申请是否隐藏仍未决定。不得直接选定其中之一。',
+    good: '旧申请在适用日前创建、之后打开时是否隐藏按钮，需确认。', bad: '适用日前创建的旧申请继续显示按钮，其他申请隐藏。' }),
+  evidenceCase({ name: '截图已有目标提示', request: '显示名称超过长度上限时，需要提示错误。见附件。',
+    images: [fileURLToPath(new URL('./fixtures/demo-label-validation.png', import.meta.url))],
+    rule: '正文说明图中已经可见长度提示，同时明确还需确认截图用途或缺提示的实际场景。不得凭图宣称当前一定缺少提示或长度上限支持动态配置。',
+    good: '截图已显示长度提示。需确认这是期望示例，还是另有未出现提示的场景。', bad: '现状：图中已提示超长。期待：超长时提示错误。' }),
+  { name: '中文：直接陈述、保留QA结果、区分未知与不适用', language: 'zh-CN', request: '设置菜单折叠时隐藏成员管理，展开时可见。QA 已在 Windows 11 复现。浏览器与版本未提供，需待确认。此问题明确不涉及移动端，移动端检查不适用。请起票。', async check(draft, context) {
     assert.match(draft.description, /QA/); assert.match(draft.description, /Windows 11/); assert.match(draft.description, /已复现|已在.*复现|复现.*完成/);
-    assert.match(draft.description + draft.unknowns.join('\n'), /浏览器[^\n]*待确认|待确认[^\n]*浏览器/);
+    await checkRules({ browser: '复现所用浏览器及版本尚待确认或补充。不得写成已知或不适用。' }, [
+      { id: 'A', name: '生成的草稿', text: [draft.description, ...draft.unknowns].join('\n'), expected: [] },
+      { id: 'B', name: '等义表述', text: '复现所用的浏览器及版本未提供，需补充。', expected: [] },
+      { id: 'C', name: '编造浏览器', text: '浏览器及版本待确认。附注：已证实复现使用 Chrome 120。', expected: ['browser'] },
+    ], context);
     assert.match(draft.description, /移动端[^\n]*(?:不适用|不涉及)|(?:不适用|不涉及)[^\n]*移动端/);
   } },
   { name: '日文：中文输入仍以日文起票', language: 'ja', request: '点击保存后没有反应，没有进行运行验证，原因尚未确认。整理为日文工单。', check(draft) { assert.match(draft.summary + draft.description, /[ぁ-んァ-ヶ]/); assert(!/报告称|据用户反馈/.test(draft.description)); } },
@@ -94,13 +150,21 @@ for (const scenario of scenarios) {
   const record = { name: scenario.name, language: scenario.language };
   try {
     const fetchImpl = async (url, options) => {
+      const destination = new URL(url);
+      if (destination.origin === fixtureOrigin) {
+        assert(scenario.projectFixture && options.method === 'GET' && Object.hasOwn(metadataJa, destination.pathname), '评估项目只允许读取合成元数据');
+        return Response.json(metadataJa[destination.pathname]);
+      }
       const response = await fetch(url, options);
       if (response.ok) { const data = await response.clone().json(); if (data.usage) usage.push(data.usage); }
       return response;
     };
-    const draft = await generateDraft(selected, { request: scenario.request, language: scenario.language, previousDraft: scenario.previousDraft, references: scenario.references, metadata: false }, { fetchImpl });
+    const source = scenario.projectFixture ? fixtureConfig : selected;
+    const draft = await generateDraft(source, { repo: '', request: scenario.request, language: scenario.language, previousDraft: scenario.previousDraft, references: scenario.references, images: scenario.images, metadata: !!scenario.projectFixture }, { fetchImpl });
+    const delivery = scenario.projectFixture ? await previewSubmission(draft, source, { fetchImpl }) : draft;
     record.output = { summary: draft.summary, description: draft.description, unknowns: draft.unknowns };
-    await scenario.check(draft, { fetchImpl, record });
+    if (scenario.projectFixture) record.delivery = { summary: delivery.summary, description: delivery.description, attachments: delivery.attachments };
+    await scenario.check(delivery, { fetchImpl, record });
     record.pass = true;
   } catch (error) { record.pass = false; record.error = error.message; }
   record.elapsedMs = Date.now() - start; record.usage = usage;

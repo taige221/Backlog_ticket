@@ -1,9 +1,9 @@
-import { mkdir, chmod, stat } from 'node:fs/promises';
+import { mkdir, chmod } from 'node:fs/promises';
 import path from 'node:path';
 import { httpUrl, projectKey } from './config.js';
 import { validateDraft, withDefaultSchedule } from './draft.js';
 import { get, listCategories, resolveCategory, categorySummary, listProjectUsers, resolveProjectUser } from './backlog.js';
-import { attachmentImages, draftDescriptionForBacklog } from './attachments.js';
+import { deliveryContent, withAttachmentSnapshot } from './attachments.js';
 
 export function previewTarget(draft, config) {
   const origin = httpUrl(config.backlog?.origin, 'Backlog 地址', { originOnly: true });
@@ -158,26 +158,27 @@ export async function fillDraftForm(page, draft, { imageNames = [] } = {}) {
   }
 }
 
-export async function openPreview(draft, config, { profileDir, ask, signal, log = console.log, chromium: injectedChromium, fetchImpl = fetch, env = process.env } = {}) {
+export async function openPreview(draft, config, options = {}) {
   draft = withDefaultSchedule(draft);
   validateDraft(draft);
   const target = previewTarget(draft, config);
+  return withAttachmentSnapshot(draft, (files, images) => fillPreview(draft, config, target, files, images, options));
+}
+
+async function fillPreview(draft, config, target, files, images, { profileDir, ask, signal, log = console.log, chromium: injectedChromium, fetchImpl = fetch, env = process.env }) {
   if (draft.category) resolveCategory(await listCategories(config, { fetchImpl, env, signal }), draft.category);
   if (draft.assignee || draft.notifiedUsers?.length) {
     const users = await listProjectUsers(config, { fetchImpl, env, signal });
     for (const name of new Set([draft.assignee, ...(draft.notifiedUsers || [])].filter(Boolean))) resolveProjectUser(users, name);
   }
-  for (const file of draft.attachments) {
-    if (!(await stat(file)).isFile()) throw new Error(`附件不是文件：${file}`);
-  }
-  const images = await attachmentImages(draft.attachments);
   let textFormattingRule;
   if (images.length) {
     const project = await get(config, `projects/${target.project}`, { fetchImpl, env, signal });
     if (project?.projectKey !== target.project) throw new Error('Backlog 项目不匹配，未填写');
     textFormattingRule = project.textFormattingRule;
   }
-  draft = { ...draft, description: draftDescriptionForBacklog(draft, images, textFormattingRule) };
+  const content = await deliveryContent(draft, textFormattingRule, images);
+  draft = { ...draft, description: content.description, attachments: files };
   let chromium = injectedChromium;
   if (!chromium) {
     try { ({ chromium } = await import('playwright')); }
@@ -216,7 +217,7 @@ export async function openPreview(draft, config, { profileDir, ask, signal, log 
     const current = new URL(page.url());
     if (current.origin !== target.origin || current.pathname !== `/add/${target.project}`) throw new Error('当前页面不是目标项目新建页，已停止');
     log(`将填入 ${draft.attachments.length} 个附件。内容会传至该 Backlog 站点。`);
-    await fillDraftForm(page, draft, { imageNames: images.map(file => path.basename(file)) });
+    await fillDraftForm(page, draft, { imageNames: content.images });
     log('已填入官网新建表单。可在编辑页检查和修改，确认后可手动点击「追加」。');
     await finish();
     return openedIssue;

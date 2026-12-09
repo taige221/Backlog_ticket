@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, writeFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import { submitDraft } from '../src/submit.js';
+import { previewSubmission, submitDraft } from '../src/submit.js';
 
 const config = { backlog: { origin: 'https://example.backlog.com', project: 'DEMO' } };
 const draft = { version: 1, summary: '标题', description: '## 現状\n正文', unknowns: [], attachments: [], target: { origin: config.backlog.origin, project: 'DEMO' }, issueType: 'Task', assignee: 'QA', startDate: '2026-11-04', dueDate: '2026-11-05' };
@@ -22,7 +22,10 @@ async function fixture(t, overrides = {}) {
       if (url.pathname.endsWith('/issueTypes')) return json([{ id: 81, name: 'Task' }]);
       if (url.pathname.endsWith('/priorities')) return json([{ id: 92, name: '中' }]);
       if (url.pathname.endsWith('/users')) return json([{ id: 63, name: 'QA' }]);
-      if (url.pathname.endsWith('/attachment')) return json({ id: 74 });
+      if (url.pathname.endsWith('/attachment')) {
+        seen.at(-1).bytes = Buffer.from(await options.body.get('file').arrayBuffer());
+        return json({ id: 74 });
+      }
       if (url.pathname.endsWith('/issues')) return json({ id: 55, issueKey: 'DEMO-55' });
       return json({ id: 17, projectKey: 'DEMO' });
     },
@@ -39,7 +42,7 @@ test('实际查询项目、类型、优先级与负责人ID，上传附件后只
   assert.deepEqual(Object.fromEntries(post.body), { projectId: '17', issueTypeId: '81', priorityId: '92', summary: draft.summary, description: draft.description, assigneeId: '63', startDate: draft.startDate, dueDate: draft.dueDate, 'attachmentId[]': '74' });
   const upload = f.seen.find(item => item.path.endsWith('/attachment'));
   assert.equal(upload.body.get('file').name, 'fixture.txt');
-  assert.equal(await upload.body.get('file').text(), 'fixture data');
+  assert.equal(upload.bytes.toString(), 'fixture data');
   assert(f.seen.indexOf(upload) < f.seen.indexOf(post));
   const receipt = await readFile(f.receiptFile, 'utf8');
   assert.equal(JSON.parse(receipt).state, 'created');
@@ -48,6 +51,27 @@ test('实际查询项目、类型、优先级与负责人ID，上传附件后只
   const count = f.seen.length;
   await assert.rejects(submitDraft(current, config, f), /该草稿已处理/);
   assert.equal(f.seen.length, count);
+});
+
+test('上传第一份后修改第二份原件，提交仍使用预览确认的字节与图片格式', async t => {
+  const received = [], png = Buffer.from([137,80,78,71,13,10,26,10,1]);
+  const f = await fixture(t, {
+    '/api/v2/projects/DEMO': () => json({ id: 17, projectKey: 'DEMO', textFormattingRule: 'markdown' }),
+    '/api/v2/space/attachment': async ({ body }) => {
+      if (!received.length) await writeFile(files[1], 'replaced while uploading');
+      received.push(Buffer.from(await body.get('file').arrayBuffer()));
+      return json({ id: received.length });
+    },
+  });
+  const files = ['a.txt', 'b.png'].map(name => path.join(f.root, name));
+  await writeFile(files[0], 'first'); await writeFile(files[1], png);
+  const input = { ...draft, attachments: files };
+  const preview = await previewSubmission(input, config, f);
+  await submitDraft(input, config, { ...f, expectedFingerprint: preview.fingerprint });
+  assert.deepEqual(received, [Buffer.from('first'), png]);
+  assert.notDeepEqual(received[1], await readFile(files[1]));
+  assert.match(preview.description, /!\[image\]\[b\.png\]/);
+  assert.equal(f.seen.find(req => req.path.endsWith('/issues')).body.get('description'), preview.description);
 });
 
 test('目标不匹配、类型缺失、负责人重名或无普通优先级时绝不POST', async t => {

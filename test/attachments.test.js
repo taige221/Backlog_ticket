@@ -1,11 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import { attachmentImages, inlineImageDescription } from '../src/attachments.js';
+import { attachmentImages, attachmentNames, inlineImageDescription, resolveLegacyImages, withAttachmentSnapshot } from '../src/attachments.js';
 
-test('按文件内容识别图片，PDF和伪图片保留为普通附件，同名图片停止处理', async t => {
+test('历史显示名冲突按引用选择，上传失败也会清理快照并保留原件', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'ticket-snapshot-test-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const files = ['first', 'second'].map(name => path.join(root, name));
+  for (const [i, file] of files.entries()) await writeFile(file, Buffer.from([255,216,255,i]));
+  const draft = { attachments: files, attachmentNames: ['旧图.jpg', '旧图.jpg'], description: '*期待\n#image(旧图.jpg)' };
+  const resolved = await resolveLegacyImages(draft, [1]);
+  assert.equal(resolved.description, '*期待\n#image(旧图-2.jpg)');
+  let copies;
+  await assert.rejects(withAttachmentSnapshot(resolved, async (paths, images) => {
+    copies = paths;
+    assert.deepEqual(images, files);
+    for (const [i, copy] of copies.entries()) assert.deepEqual(await readFile(copy), await readFile(files[i]));
+    throw new Error('fixture upload failed');
+  }), /fixture upload failed/);
+  for (const [i, copy] of copies.entries()) {
+    await assert.rejects(stat(copy), { code: 'ENOENT' });
+    assert((await stat(files[i])).isFile());
+  }
+});
+
+test('按文件内容识别图片，PDF和伪图片保留为普通附件，同名图片保留独立引用', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'ticket-images-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const content = [Buffer.from([137,80,78,71,13,10,26,10]), Buffer.from([255,216,255]), Buffer.from('GIF89a'), Buffer.from('RIFF0000WEBP'), Buffer.from('%PDF-1.4'), Buffer.from('not an image')];
@@ -14,7 +35,8 @@ test('按文件内容识别图片，PDF和伪图片保留为普通附件，同�
   assert.deepEqual(await attachmentImages(files), files.slice(0, 4));
   await mkdir(path.join(root, 'another'));
   const duplicate = path.join(root, 'another', '截图.jpg'); await writeFile(duplicate, content[1]);
-  await assert.rejects(attachmentImages([files[1], duplicate]), /同名/);
+  assert.deepEqual(await attachmentImages([files[1], duplicate]), [files[1], duplicate]);
+  assert.deepEqual(attachmentNames([files[1], duplicate, '截图-2.jpg']), ['截图.jpg', '截图-3.jpg', '截图-2.jpg']);
 });
 
 test('两种正文格式可补图、保留已有位置与说明、重复执行不重复插图，并转换旧格式', () => {

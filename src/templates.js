@@ -1,6 +1,9 @@
 const taskNames = new Set(['task', 'タスク', '任务']);
 
 export function cleanSummary(summary) {
+  // These template choices sometimes appear after an already selected category.
+  summary = summary.replace(/^(?:【[^】\r\n]+】\s*)+/, labels =>
+    labels.replace(/【要件検討\/設計\/UI\/Frontend(?:\/Backend)?】\s*/gi, ''));
   summary = summary.replace(/\s*\/\s*Frontend名\s*\/\s*Backend名\s*$/i, '').trimEnd();
   const tail = /\s*\/\s*([^/\r\n]+?)\s*\/\s*(?:无|不适用|なし|無し|該当なし|none|n\/a|not applicable)\s*$/i.exec(summary);
   // Only remove an old metadata tail when its module is already named in the title.

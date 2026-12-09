@@ -13,6 +13,8 @@ if (providedToken) {
 let config = {};
 let drafts = [];
 let current = null;
+let confirmedVersion;
+let savedCopyText;
 let uploads = [];
 let busy = false;
 let stopped = false;
@@ -114,6 +116,10 @@ function updateControls() {
   $('create').disabled ||= locked() || !!previewActive() || !!task;
   $('create-confirm').disabled ||= locked() || !!task;
   $('edit-draft').disabled ||= !current || locked() || !!previewActive() || !!task;
+  $('resolve-images').disabled ||= !!previewActive() || !!task;
+  if (current?.imageBindings?.length) {
+    for (const id of ['send', 'create', 'open-preview', 'review-screenshots']) $(id).disabled = true;
+  }
   $('check-submission').disabled ||= !!previewActive();
   $('submission-link').disabled ||= !checkedIssue;
   $('category-picker').disabled ||= !!task || !!current && (locked() || !!previewActive());
@@ -274,6 +280,9 @@ function renderDraft() {
   if (!current) { updateControls(); return; }
   $('document-meta').textContent = [current.target?.project, current.issueType, current.category, languages[current.language] || '语言未记录'].filter(Boolean).join(' / ');
   $('draft-title').textContent = current.summary;
+  $('title-warning').textContent = current.titleWarning || '';
+  $('title-warning').hidden = !current.titleWarning;
+  $('resolve-images').hidden = !current.imageBindings?.length;
   $('draft-body').textContent = current.description;
   $('draft-fields').textContent = [current.assignee && `负责人：${current.assignee}`, current.startDate && `开始日期：${current.startDate}`, current.dueDate && `截止日期：${current.dueDate}`, current.notifiedUsers?.length && `通知：${current.notifiedUsers.join('、')}`].filter(Boolean).join('\n');
   $('unknowns').hidden = !current.unknowns?.length;
@@ -304,21 +313,103 @@ function renderDraft() {
     $('issue-link').href = href;
     $('issue-link').textContent = `已创建 ${issue.issueKey || '工单'} · 在 Backlog 查看 ↗`;
   } else $('issue-link').removeAttribute('href');
-  $('draft-action-note').textContent = issue ? href ? '工单已创建。需要报告其他问题时，请新建对话。' : '创建结果待确认，请点击「核对创建结果」查找并关联工单。' : '直接输入修改要求，即可继续调整草稿。';
+  $('draft-action-note').textContent = current.imageBindings?.length ? '旧稿有同名截图，请先核对正文中每处引用。' : issue ? href ? '工单已创建。需要报告其他问题时，请新建对话。' : '创建结果待确认，请点击「核对创建结果」查找并关联工单。' : '直接输入修改要求，即可继续调整草稿。';
   updateControls();
 }
 
-for (const [id, field, label] of [['copy-title', 'summary', '标题'], ['copy-body', 'description', '正文']]) {
-  $(id).addEventListener('click', async () => {
-    if (!current || editing) return;
-    try {
-      await navigator.clipboard.writeText(current[field]);
-      notify(`已复制${label}。`);
-    } catch {
-      notify(`无法访问剪贴板，请选中草稿中的${label}后手动复制。`, true);
-    }
+$('copy-title').addEventListener('click', async () => {
+  if (!current || editing) return;
+  try { await navigator.clipboard.writeText(current.summary); notify('已复制标题。'); }
+  catch { notify('请选中草稿标题后手动复制。', true); }
+});
+
+async function copyBody(choices) {
+  const content = api('draft/copy', { id: current.id, choices });
+  const deliveryText = content.then(result => {
+    if (result.description === undefined) throw new Error(result.warning);
+    return result.description;
   });
+  try {
+    // Start the clipboard operation inside the click gesture, including on Safari.
+    if (window.ClipboardItem && navigator.clipboard?.write) {
+      const blob = deliveryText.then(description => new Blob([description], { type: 'text/plain' }));
+      blob.catch(() => {}); // Some browsers deny clipboard access before consuming the item.
+      await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]);
+    } else {
+      const text = await deliveryText;
+      await navigator.clipboard.writeText(text);
+    }
+    notify(['已复制正文。', (await content).warning].filter(Boolean).join(' '));
+  } catch {
+    const { description, savedDescription, warning } = await content;
+    const saved = savedDescription !== undefined;
+    $('copy-manually-title').textContent = saved ? '复制已保存正文' : '手动复制正文';
+    $('copy-hint').textContent = [warning, '可选中下方文字手动复制。'].filter(Boolean).join(' ');
+    savedCopyText = savedDescription;
+    $('copy-text').value = saved ? savedCopyText : description;
+    $('copy-text').setAttribute('aria-label', saved ? '已保存正文' : '提交正文');
+    $('copy-saved').hidden = !saved;
+    $('copy-manually').showModal();
+    $('copy-text').select();
+  }
 }
+
+$('copy-saved').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(savedCopyText);
+    $('copy-manually').close();
+    notify('已复制草稿保存的原文。');
+  } catch {
+    $('copy-text').select();
+    $('copy-hint').textContent = '请手动复制下方已选中的草稿原文。';
+  }
+});
+
+function openImageMapping(copyOnly = false) {
+  const { id, attachments, imageBindings } = current;
+  const candidates = [...new Set(imageBindings.flatMap(binding => binding.candidates))];
+  $('mapping-photos').replaceChildren(...candidates.map(index => {
+    const figure = el('figure'), photo = el('img'), caption = el('figcaption', attachments[index].name);
+    photo.alt = attachments[index].name;
+    figure.append(photo, caption);
+    api(`image-option/${id}/${index}`).then(({ url }) => { photo.src = url; })
+      .catch(() => { caption.textContent += '（无法读取预览）'; });
+    return figure;
+  }));
+  $('mapping-fields').replaceChildren(...imageBindings.map(({ line, column, section, context, candidates }) => {
+    const label = el('label', [section, `第 ${line} 行第 ${column} 列`, context].filter(Boolean).join(' · '));
+    const select = el('select');
+    select.required = true;
+    select.append(new Option('请选择截图', ''));
+    for (const index of candidates) select.append(new Option(attachments[index].name, String(index)));
+    label.append(select);
+    return label;
+  }));
+  $('mapping-form').dataset.draft = id;
+  $('mapping-form').dataset.copyOnly = String(copyOnly || locked());
+  $('mapping-save').textContent = copyOnly || locked() ? '复制核对后的正文' : '保存为新版本';
+  $('image-mapping').showModal();
+}
+$('resolve-images').addEventListener('click', () => openImageMapping());
+$('mapping-cancel').addEventListener('click', () => $('image-mapping').close());
+$('mapping-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const id = $('mapping-form').dataset.draft;
+  const choices = [...$('mapping-fields').querySelectorAll('select')].map(select => Number(select.value));
+  $('image-mapping').close();
+  if (current?.id !== id) return;
+  run(async () => {
+    if ($('mapping-form').dataset.copyOnly === 'true') return copyBody(choices);
+    current = (await api('draft/resolve-images', { id, choices })).draft;
+    renderDraft(); await refresh();
+    notify('截图对应关系已保存为新版本。');
+  });
+});
+$('copy-body').addEventListener('click', () => {
+  if (!current || editing) return;
+  if (current.imageBindings?.length) openImageMapping(true);
+  else run(() => copyBody());
+});
 
 $('edit-draft').addEventListener('click', () => {
   if (!current || busy || stopped || locked() || previewActive()) return;
@@ -460,7 +551,14 @@ function availableAttachmentName(name, attachments) {
 async function uploadFile(file, attachments) {
   if (file.size > 10 * 1024 * 1024) throw new Error(`“${file.name}”超过 10 MB，请压缩后重试。`);
   const name = availableAttachmentName(file.name, attachments);
-  const { upload } = await api('upload', { name, data: await readFile(file), image: modelImage(file) });
+  const compareIndices = attachments.filter(item => item.index !== undefined).map(item => item.index);
+  const { upload, duplicateOf } = await api('upload', { name, data: await readFile(file), image: modelImage(file),
+    ...(compareIndices.length && { compareDraftId: current.id, compareIndices }) });
+  const same = duplicateOf || attachments.find(item => item.digest && item.digest === upload.digest)?.name;
+  if (same && !window.confirm(`“${name}”与“${same}”内容相同。仍要保留这份附件吗？`)) {
+    await api('uploads/remove', { ids: [upload.id] });
+    return null;
+  }
   return upload;
 }
 
@@ -504,6 +602,7 @@ function addEditFiles(files, index) {
     if (index !== undefined) {
       const old = editFiles[index];
       const upload = await uploadFile(files[0], editFiles.filter((_, position) => position !== index));
+      if (!upload) return;
       editFiles[index] = { ...upload, replaces: old.index ?? old.replaces };
       renderEditFiles();
       if (old.id) await api('uploads/remove', { ids: [old.id] });
@@ -511,7 +610,8 @@ function addEditFiles(files, index) {
     }
     if (files.length + editFiles.length > Math.max(10, current.attachments.length)) throw new Error('每份草稿最多使用 10 个附件，请先移除多余文件。');
     for (const file of files) {
-      editFiles.push(await uploadFile(file, editFiles));
+      const upload = await uploadFile(file, editFiles);
+      if (upload) editFiles.push(upload);
       renderEditFiles();
     }
   }, false, true);
@@ -540,7 +640,8 @@ async function addFiles(files) {
     for (const file of files) {
       if (uploads.length >= 10) throw new Error('每份草稿最多使用 10 个附件，请先移除多余文件。');
       if (modelImage(file) && uploads.filter(item => item.image).length >= 5) throw new Error('每次最多使用 5 张截图，请先移除多余图片。');
-      uploads.push(await uploadFile(file, uploads));
+      const upload = await uploadFile(file, uploads);
+      if (upload) uploads.push(upload);
       renderUploads();
     }
   });
@@ -1188,19 +1289,33 @@ $('repo-form').addEventListener('submit', event => {
   }, true);
 });
 
-$('create').addEventListener('click', () => {
-  if (!current || busy || locked()) return;
-  $('confirm-summary').textContent = current.summary;
-  $('confirm-target').textContent = [current.target?.origin || config.backlogOrigin, current.target?.project || config.project, current.issueType, current.category, languages[current.language], `${current.startDate} → ${current.dueDate}`, current.assignee && `负责人：${current.assignee}`, current.notifiedUsers?.length && `通知：${current.notifiedUsers.join('、')}`].filter(Boolean).join(' / ');
+$('create').addEventListener('click', () => run(async () => {
+  if (!current || locked()) return;
+  const id = current.id;
+  const preview = await api('create/preview', { id });
+  if (current?.id !== id) return;
+  $('confirm-summary').textContent = preview.summary;
+  $('confirm-title-warning').textContent = preview.titleWarning || '';
+  $('confirm-title-warning').hidden = !preview.titleWarning;
+  $('confirm-target').textContent = [preview.target.origin, preview.target.project, preview.issueType, preview.category, languages[current.language], `${preview.startDate} → ${preview.dueDate}`, preview.assignee && `负责人：${preview.assignee}`, preview.notifiedUsers?.length && `通知：${preview.notifiedUsers.join('、')}`].filter(Boolean).join(' / ');
+  $('confirm-body').textContent = preview.description;
+  const seen = new Map();
+  $('confirm-files').replaceChildren(...preview.attachments.map(({ name, digest }) => {
+    const duplicate = seen.get(digest);
+    if (!duplicate) seen.set(digest, name);
+    return el('li', duplicate ? `${name}（与 ${duplicate} 内容相同）` : name);
+  }));
+  $('confirm-attachments').hidden = !preview.attachments.length;
+  confirmedVersion = { id, fingerprint: preview.fingerprint };
   $('confirm-create').showModal();
-});
+}));
 $('create-cancel').addEventListener('click', () => $('confirm-create').close());
 $('create-confirm').addEventListener('click', () => {
-  if (!current || locked()) return;
+  if (current?.id !== confirmedVersion?.id || !confirmedVersion || locked()) return;
   run(async () => {
     $('confirm-create').close();
     try {
-      const result = await api('create', { id: current.id });
+      const result = await api('create', confirmedVersion);
       current = result.draft;
       await refresh();
       message('assistant', `工单 ${result.issue.issueKey} 已创建。可以在右侧打开 Backlog 查看。`);

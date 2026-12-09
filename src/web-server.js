@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFile, readdir, mkdir, writeFile, rm, unlink, realpath, lstat } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -8,15 +8,15 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig, resolveConfigFile, saveJson, modelConnection, backlogConnection, httpUrl, ticketLanguages, rememberLanguage, selectedProjectRepo } from './config.js';
 import { configuredProvider, providers, setupSection } from './setup.js';
 import { listModelOptions, rememberModel, rememberEffort, validateEffort, selectedEffort, effortLabels } from './models.js';
-import { getIssueReference, listProjects, listIssueTypes, rememberProject, rememberProjectType, selectedProjectType, listCategories, resolveCategory, selectedProjectCategory, rememberProjectCategory, categorySummary, listProjectUsers, resolveProjectUser } from './backlog.js';
+import { get, getIssueReference, listProjects, listIssueTypes, rememberProject, rememberProjectType, selectedProjectType, listCategories, resolveCategory, selectedProjectCategory, rememberProjectCategory, categorySummary, titleCategoryWarning, listProjectUsers, resolveProjectUser } from './backlog.js';
 import { generateDraft, readDraft, imageData, validateDraft, defaultSchedule, withDefaultSchedule } from './draft.js';
 import { openPreview } from './preview.js';
-import { submitDraft } from './submit.js';
+import { previewSubmission, submitDraft } from './submit.js';
 import { checkSubmission, linkSubmission } from './reconcile.js';
 import { startGeneration, savedGeneration, recordedUsage } from './generation.js';
 import { accountUsage } from './usage.js';
 import { uploadId, uploadStorage, cleanUploads } from './uploads.js';
-import { attachmentImages, inlineImageDescription, inspectScreenshotReview, rewriteImageReferences } from './attachments.js';
+import { attachmentNames, draftAttachmentNames, attachmentDigest, attachmentImages, inlineImageDescription, inspectScreenshotReview, rewriteImageReferences, deliveryContent, legacyImageReferences, resolveLegacyImages, imageMime, imageTagNames, localImageFormat, unreadableAttachment } from './attachments.js';
 
 const exec = promisify(execFile);
 const assetRoot = fileURLToPath(new URL('../web/', import.meta.url));
@@ -269,7 +269,7 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
         const { files, reason } = await inspectScreenshotReview(item.draft.attachments);
         if (files.length) screenshotReview = { reason: reason ?? null };
       } catch {
-        screenshotReview = { reason: '无法检查已有附件，请确认文件仍可读取且图片名称唯一。' };
+        screenshotReview = { reason: '无法检查已有附件，请确认文件仍可读取。' };
       }
     }
     const referencedIssue = references?.issue;
@@ -277,9 +277,15 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
       issue: referencedIssue && { key: referencedIssue.key, url: referencedIssue.url, summary: referencedIssue.summary, truncated: referencedIssue.truncated },
       materialLength: references.material?.length,
     };
-    return { id: item.id, rootId: item.rootId, summary, description, unknowns, target, issueType, category, language, assignee, startDate, dueDate, notifiedUsers, createdAt, generationId: validId(item.draft.generationId) ? item.draft.generationId : undefined, revisionOf: revisionParentId(revisionOf),
+    let plan;
+    if (includeScreenshotReview) {
+      try { plan = await legacyImageReferences(item.draft); }
+      catch (error) { if (!error.code) throw error; } // Missing local files must not hide the draft.
+    }
+    return { id: item.id, rootId: item.rootId, summary, description: plan?.draft.description ?? description, unknowns, target, issueType, category, language, assignee, startDate, dueDate, notifiedUsers, createdAt, generationId: validId(item.draft.generationId) ? item.draft.generationId : undefined, revisionOf: revisionParentId(revisionOf),
+      titleWarning: titleCategoryWarning(summary, category), ...(plan?.bindings.length && { imageBindings: plan.bindings }),
       ...(sources && { sources }),
-      attachments: item.draft.attachments.map(file => ({ name: path.basename(file) })), submission, ...(screenshotReview && { screenshotReview }) };
+      attachments: draftAttachmentNames(item.draft).map(name => ({ name })), submission, ...(screenshotReview && { screenshotReview }) };
   };
   const recent = async () => {
     const files = await draftEntries();
@@ -311,7 +317,7 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
       if (upload.id !== id || typeof upload.file !== 'string' || upload.file !== path.join(id, path.basename(upload.file))) throw userError('附件记录无效');
       const file = path.join(directory, upload.file);
       if (!(await lstat(path.dirname(file))).isDirectory() || !(await lstat(file)).isFile()) throw userError('附件不是普通文件');
-      uploads.set(id, { file: await realpath(file), image: upload.image });
+      uploads.set(id, { file: await realpath(file), image: upload.image, digest: upload.digest });
     }
     return uploads;
   };
@@ -320,36 +326,61 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
     text(edit.description, '正文');
     const draft = { ...before, summary, description: edit.description };
     const removedReferences = new Map();
-    if (edit.files === undefined) return { draft, images: [], removedReferences };
+    if (edit.files === undefined) {
+      const original = await legacyImageReferences(before);
+      const editedTags = imageTagNames(draft.description);
+      if (original.bindings.some(({ name }) => editedTags.has(name))) throw userError('请先逐处核对同名截图，再保存正文。');
+      draft.attachmentNames = original.draft.attachmentNames;
+      draft.description = rewriteImageReferences(draft.description, original.renames, localImageFormat(draft));
+      return { draft, images: [], removedReferences };
+    }
 
     const files = edit.files;
     if (!Array.isArray(files) || files.length > Math.max(10, before.attachments.length)
       || files.some(file => !file || typeof file !== 'object' || Array.isArray(file))) throw userError('草稿附件列表无效');
     const slots = new Map(), ids = new Set();
-    for (const { id, index, replaces } of files) {
+    for (const [position, { id, index, replaces }] of files.entries()) {
       const slot = id === undefined ? index : replaces;
       if (id === undefined ? replaces !== undefined || slot === undefined : index !== undefined || !uploadId(id) || ids.has(id)) throw userError('草稿附件列表无效');
       if (id !== undefined) ids.add(id);
       if (slot === undefined) continue;
       if (!Number.isInteger(slot) || slot < 0 || slot >= before.attachments.length || slots.has(slot)) throw userError('草稿附件位置无效');
-      slots.set(slot, id);
+      slots.set(slot, position);
     }
     const uploads = await readUploads([...ids]);
     const attachments = files.map(({ id, index }) => id === undefined ? before.attachments[index] : uploads.get(id).file);
     if (new Set(attachments).size !== attachments.length) throw userError('草稿包含重复附件');
-    const inlineImages = await attachmentImages(attachments);
-    const imageNames = new Set(inlineImages.map(file => path.basename(file)));
-    const retainedNames = new Set(files.filter(file => file.id === undefined).map(file => path.basename(before.attachments[file.index])));
+    const oldNames = draftAttachmentNames(before);
+    const names = attachmentNames(attachments, files.map(file => file.id === undefined ? oldNames[file.index] : undefined), before.references?.issue?.description);
+    const imageFiles = new Set(await attachmentImages(attachments));
+    const inlineImages = names.filter((_, index) => imageFiles.has(attachments[index]));
+    const imageNames = new Set(inlineImages);
+    // A removed/replaced original need not exist. Keep it as a possible original
+    // match, then narrow each old reference to the image slots the user kept.
+    const possibleOldImages = before.attachments.filter((file, i) => {
+      const slot = slots.get(i);
+      return slot === undefined || files[slot].id !== undefined || imageFiles.has(file);
+    });
+    const { bindings, renames } = await legacyImageReferences(before, [], possibleOldImages);
+    const editedTags = imageTagNames(edit.description);
+    for (const { name, candidates } of bindings) {
+      if (!editedTags.has(name)) continue;
+      const kept = candidates.filter(i => imageFiles.has(attachments[slots.get(i)]));
+      if (kept.length > 1) throw userError('正文仍有多张同名截图可选，请先逐处核对，或在编辑器中移除相应引用。');
+      renames.set(name, kept.length ? oldNames[kept[0]] : null);
+    }
+    const rule = localImageFormat(draft);
+    draft.description = rewriteImageReferences(draft.description, renames, rule);
     const changes = new Map();
-    for (const [index, file] of before.attachments.entries()) {
-      const name = path.basename(file);
-      if (retainedNames.has(name)) continue;
-      const replacement = uploads.get(slots.get(index))?.file;
-      if (inlineImages.includes(replacement)) changes.set(name, replacement);
+    for (const [index, name] of oldNames.entries()) {
+      const slot = slots.get(index);
+      const replacement = imageFiles.has(attachments[slot]) ? names[slot] : undefined;
+      if (replacement && replacement !== name) changes.set(name, replacement);
       else if (!imageNames.has(name)) changes.set(name, null);
       if (!imageNames.has(name)) removedReferences.set(name, null);
     }
-    const rule = before.textFormattingRule || (/^[ \t]*#image\(/m.test(edit.description) ? 'backlog' : 'markdown');
+    if (names.some((name, i) => name !== path.basename(attachments[i]))) draft.attachmentNames = names;
+    else delete draft.attachmentNames;
     draft.description = rewriteImageReferences(draft.description, changes, rule);
     draft.attachments = attachments;
     if (inlineImages.length) draft.textFormattingRule = rule;
@@ -396,6 +427,38 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
     if (method === 'GET' && route === '/api/activity') return { activity: generation?.view() || null };
     if (method === 'GET' && route.startsWith('/api/history/')) {
       return conversationHistory(await handle(route.slice('/api/history/'.length)), true);
+    }
+    if (method === 'GET' && route.startsWith('/api/image-option/')) {
+      const [, , , draftId, position] = route.split('/');
+      const { draft } = await handle(draftId);
+      const index = Number(position);
+      const plan = await legacyImageReferences(draft);
+      if (!plan.bindings.some(item => item.candidates.includes(index))) throw userError('截图选项无效');
+      const bytes = await readFile(draft.attachments[index]), mime = imageMime(bytes);
+      if (!mime) throw userError('附件已变化，请重新打开草稿');
+      return { url: `data:${mime};base64,${bytes.toString('base64')}` };
+    }
+    if (method === 'POST' && route === '/api/draft/copy') {
+      const item = await handle(body.id);
+      let images;
+      try { images = await attachmentImages(item.draft.attachments); }
+      catch (error) {
+        if (!unreadableAttachment(error)) throw error;
+        return { savedDescription: item.draft.description, warning: '有附件无法读取，无法核对提交正文。可复制草稿已保存的原文。' };
+      }
+      const draft = await resolveLegacyImages(item.draft, body.choices, images);
+      let rule = localImageFormat(draft), warning;
+      if (images.length) {
+        const c = await config(), target = draft.target || c.backlog;
+        try {
+          if (!target?.project || target.origin !== c.backlog?.origin || target.project !== c.backlog?.project) throw new Error();
+          const project = await get(c, `projects/${target.project}`, deps);
+          if (project?.projectKey !== target.project || !['markdown', 'backlog'].includes(project.textFormattingRule)) throw new Error();
+          rule = project.textFormattingRule;
+        } catch { warning = '未能核对项目当前格式，正文使用本地草稿格式。'; }
+      }
+      const { description } = await deliveryContent(draft, rule, images);
+      return { description, warning };
     }
     if (method === 'GET' && route.startsWith('/api/drafts/')) {
       const item = await handle(route.slice('/api/drafts/'.length)).catch(error => {
@@ -581,6 +644,21 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
         if (typeof body.data !== 'string' || body.data.length > 14_000_000 || !/^[A-Za-z0-9+/]*={0,2}$/.test(body.data)) throw userError('附件内容无效或超过 10 MiB');
         const bytes = Buffer.from(body.data, 'base64');
         if (!bytes.length || bytes.length > 10 * 1024 * 1024 || bytes.toString('base64') !== body.data) throw userError('附件内容无效或超过 10 MiB');
+        const digest = createHash('sha256').update(bytes).digest('hex');
+        let duplicateOf;
+        if (body.compareDraftId) {
+          const { draft } = await handle(body.compareDraftId);
+          const names = draftAttachmentNames(draft);
+          if (!Array.isArray(body.compareIndices) || body.compareIndices.length > names.length) throw userError('附件位置无效');
+          for (const i of new Set(body.compareIndices)) {
+            if (!Number.isInteger(i) || i < 0 || i >= names.length) throw userError('附件位置无效');
+            const file = draft.attachments[i];
+            const info = await lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
+            if (info?.isFile() && info.size === bytes.length && await attachmentDigest(file) === digest) {
+              duplicateOf = names[i]; break;
+            }
+          }
+        }
         const id = randomUUID();
         await mkdir(uploadDir, { recursive: true, mode: 0o700 });
         await mkdir(path.join(uploadDir, id), { mode: 0o700 });
@@ -588,13 +666,21 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
         try {
           await writeFile(path.join(uploadDir, file), bytes, { flag: 'wx', mode: 0o600 });
           if (body.image) await imageData(path.join(uploadDir, file));
-          await saveJson(path.join(uploadDir, `${id}.json`), { id, name, file, image: Boolean(body.image) });
+          await saveJson(path.join(uploadDir, `${id}.json`), { id, name, file, image: Boolean(body.image), digest });
         } catch (error) {
           await rm(path.join(uploadDir, id), { recursive: true, force: true });
           await rm(path.join(uploadDir, `${id}.json`), { force: true });
           throw error;
         }
-        return { upload: { id, name, image: Boolean(body.image) } };
+        return { upload: { id, name, image: Boolean(body.image), digest }, duplicateOf };
+      }
+      if (route === '/api/draft/resolve-images') {
+        if (previewSession?.active) throw userError('请先关闭官网预览，再核对截图');
+        const item = await mutableDraft(body.id); await ensureUnsubmitted(item);
+        if (!Array.isArray(body.choices) || !body.choices.length) throw userError('请逐处选择截图');
+        const draft = await resolveLegacyImages(item.draft, body.choices);
+        validateDraft(draft);
+        return { draft: await saveDraft({ ...draft, createdAt: new Date().toISOString() }, item) };
       }
       if (route === '/api/draft/edit') {
         if (previewSession?.active) throw userError('请先关闭官网预览，再编辑草稿');
@@ -693,10 +779,12 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
         const resume = {
           resultId: id, baseId: previous?.id, request,
           relatedIssue, referenceMaterial,
-          uploads: [...newUploads].map(([id, { file, image }]) => ({ id, name: path.basename(file), image })),
+          uploads: [...newUploads].map(([id, { file, image, digest }]) => ({ id, name: path.basename(file), image, ...(digest && { digest }) })),
           issueFields: previous ? null : { startDate: body.startDate, dueDate: body.dueDate, assignee: body.assignee, notifiedUsers: body.notifiedUsers },
           edit: attachmentEdit ? { summary: body.edit.summary, description: body.edit.description } : undefined,
-          editFiles: attachmentEdit ? body.edit.files.map(({ id, index, replaces }, position) => ({ id, index, replaces, name: path.basename(attachments[position]), image: images.includes(attachments[position]) })) : [],
+          editFiles: attachmentEdit ? draftAttachmentNames(before).map((name, i) => ({
+            id: body.edit.files[i].id, index: body.edit.files[i].index, replaces: body.edit.files[i].replaces, name, image: images.includes(attachments[i]),
+          })) : [],
         };
         job = { id: generationId, rootId, controller, uploadIds: uploadIds.map(id => id.toLowerCase()), resume, done, resolveDone };
         jobs.set(generationId, job);
@@ -750,10 +838,15 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
         });
         return { issue, draft: await dto(item) };
       }
+      if (route === '/api/create/preview') {
+        const item = await mutableDraft(body.id);
+        await ensureUnsubmitted(item);
+        return previewSubmission(item.draft, await config(), deps);
+      }
       if (route === '/api/create') {
         if (previewSession?.active) throw userError('请先关闭官网预览，再选择直接创建');
         const item = await mutableDraft(body.id);
-        const issue = await submitDraft(item.draft, await config(), { ...deps, receiptFile: item.receiptFile });
+        const issue = await submitDraft(item.draft, await config(), { ...deps, expectedFingerprint: body.fingerprint, receiptFile: item.receiptFile });
         return { issue, draft: await dto(item) };
       }
       if (route === '/api/preview') return await startPreview(await mutableDraft(body.id));

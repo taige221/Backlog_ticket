@@ -20,6 +20,8 @@ const response = (draft, protocol = 'responses') => protocol === 'responses'
 
 test('标题去除前后端模板占位与已重复的模块空值尾巴，保留问题中的斜线', () => {
   assert.equal(cleanSummary('【Frontend】问题/Frontend名/Backend名'), '【Frontend】问题');
+  assert.equal(cleanSummary('【frontend】【要件検討/設計/UI/Frontend/Backend】标题'), '【frontend】标题');
+  assert.equal(cleanSummary('【要件検討/設計/UI/Frontend】【Frontend/Backend】标题'), '【Frontend/Backend】标题');
   for (const none of ['无', 'なし', 'None', 'N/A']) {
     const title = `【frontend】通用设置菜单折叠与展开时权限显示不一致 / 通用设置菜单 / ${none}`;
     assert.equal(cleanSummary(title), '【frontend】通用设置菜单折叠与展开时权限显示不一致');

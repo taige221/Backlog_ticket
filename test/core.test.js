@@ -359,7 +359,9 @@ test('官网预览为旧草稿按当前项目格式补图，先上传再填写�
   for (const rule of ['markdown', 'backlog']) {
     const profileDir = await temp(t), page = fakePage({ autoInsertUploads: true }), image = path.join(profileDir, '截图.png'), pdf = path.join(profileDir, '说明.pdf');
     await writeFile(image, Buffer.from([137,80,78,71,13,10,26,10])); await writeFile(pdf, '%PDF-1.4');
-    const draft = { ...fixture, attachments: [image, pdf] };
+    const secondDir = await temp(t), second = path.join(secondDir, '截图.png');
+    await writeFile(second, Buffer.from([137,80,78,71,13,10,26,10,1]));
+    const draft = { ...fixture, attachments: [image, pdf, second] };
     Object.assign(page, { setDefaultTimeout() {}, async goto() {}, url: () => previewTarget(draft, config).url });
     const gets = [];
     await openPreview(draft, config, {
@@ -370,8 +372,11 @@ test('官网预览为旧草稿按当前项目格式补图，先上传再填写�
     assert.deepEqual(gets, [['/api/v2/projects/DEMO', 'GET']]);
     const bodyIndex = page.actions.findIndex(([action, key, value]) => action === 'fill' && key.includes('description text area') && value);
     assert(bodyIndex > page.actions.findIndex(([action]) => action === 'upload'));
-    assert.equal(page.actions[bodyIndex][2], fixture.description + (rule === 'markdown' ? '\n\n![image][截图.png]' : '\n\n#image(截图.png)'));
-    assert.deepEqual(page.actions.find(([action]) => action === 'upload').slice(1), [image, pdf]);
+    assert.equal(page.actions[bodyIndex][2], fixture.description + (rule === 'markdown' ? '\n\n![image][截图.png]\n\n![image][截图-2.png]' : '\n\n#image(截图.png)\n\n#image(截图-2.png)'));
+    const uploaded = page.actions.find(([action]) => action === 'upload').slice(1);
+    assert.deepEqual(uploaded.map(file => path.basename(file)), ['截图.png', '说明.pdf', '截图-2.png']);
+    for (const file of uploaded) await assert.rejects(stat(file), { code: 'ENOENT' });
+    assert.equal((await stat(second)).size, 9);
     assert.equal(draft.description, fixture.description);
   }
 });
