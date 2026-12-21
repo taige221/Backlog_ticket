@@ -16,10 +16,17 @@ import { checkSubmission, linkSubmission } from './reconcile.js';
 import { startGeneration, savedGeneration, recordedUsage } from './generation.js';
 import { accountUsage } from './usage.js';
 import { uploadId, uploadStorage, cleanUploads } from './uploads.js';
-import { attachmentNames, draftAttachmentNames, attachmentDigest, attachmentImages, inlineImageDescription, inspectScreenshotReview, rewriteImageReferences, deliveryContent, legacyImageReferences, resolveLegacyImages, imageMime, imageTagNames, localImageFormat, unreadableAttachment } from './attachments.js';
+import { attachmentNames, draftAttachmentNames, attachmentDigest, attachmentImages, inlineImageDescription, inspectScreenshotReview, rewriteImageReferences, deliveryContent, legacyImageReferences, resolveLegacyImages, imageMime, imageTagNames, maxScreenshotBytes, localImageFormat, unreadableAttachment } from './attachments.js';
 
 const exec = promisify(execFile);
 const assetRoot = fileURLToPath(new URL('../web/', import.meta.url));
+const webAssets = new Map([
+  ['/', [path.join(assetRoot, 'index.html'), 'text/html']],
+  ['/app.js', [path.join(assetRoot, 'app.js'), 'text/javascript']],
+  ['/render-body.js', [path.join(assetRoot, 'render-body.js'), 'text/javascript']],
+  ['/markdown-it.mjs', [fileURLToPath(import.meta.resolve('markdown-it/browser')), 'text/javascript']],
+  ['/style.css', [path.join(assetRoot, 'style.css'), 'text/css']],
+]);
 const modelProviders = Object.entries(providers).map(([id, { label }]) => ({ id, label }));
 const validId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,120}$/.test(value);
 const revisionParentId = value => {
@@ -252,7 +259,13 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
     }
     return { messages, warning };
   };
-  const dto = async (item, { includeScreenshotReview = true } = {}) => {
+  const projectFormat = async (draft, options = deps) => {
+    const c = await config(), target = draft.target || c.backlog;
+    if (!target?.project || target.origin !== c.backlog?.origin || target.project !== c.backlog?.project) return;
+    const project = await get(c, `projects/${target.project}`, options);
+    if (project?.projectKey === target.project && ['markdown', 'backlog'].includes(project.textFormattingRule)) return project.textFormattingRule;
+  };
+  const dto = async (item, { includeScreenshotReview = true, resolveFormat = false } = {}) => {
     let submission = null, submittedSummary;
     try {
       const saved = JSON.parse(await readFile(item.receiptFile, 'utf8'));
@@ -282,8 +295,13 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
       try { plan = await legacyImageReferences(item.draft); }
       catch (error) { if (!error.code) throw error; } // Missing local files must not hide the draft.
     }
+    // Listing recent drafts stays offline. Only an opened legacy draft needs a project lookup.
+    let textFormattingRule = localImageFormat(item.draft, 'plain');
+    if (resolveFormat && textFormattingRule === 'plain') {
+      textFormattingRule = await projectFormat(item.draft, { ...deps, signal: AbortSignal.timeout(4000) }).catch(() => undefined) || 'plain';
+    }
     return { id: item.id, rootId: item.rootId, summary, description: plan?.draft.description ?? description, unknowns, target, issueType, category, language, assignee, startDate, dueDate, notifiedUsers, createdAt, generationId: validId(item.draft.generationId) ? item.draft.generationId : undefined, revisionOf: revisionParentId(revisionOf),
-      titleWarning: titleCategoryWarning(summary, category), ...(plan?.bindings.length && { imageBindings: plan.bindings }),
+      textFormattingRule, titleWarning: titleCategoryWarning(summary, category), ...(plan?.bindings.length && { imageBindings: plan.bindings }),
       ...(sources && { sources }),
       attachments: draftAttachmentNames(item.draft).map(name => ({ name })), submission, ...(screenshotReview && { screenshotReview }) };
   };
@@ -424,6 +442,18 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
       return { config: await snapshot(), drafts: await recent(), generations, defaults: defaultSchedule(), languages: ticketLanguages, effortLabels, preview: previewState() };
     }
     if (method === 'GET' && route === '/api/preview') return { preview: previewState() };
+    if (method === 'GET' && route.startsWith('/api/draft-image/')) {
+      const match = /^\/api\/draft-image\/([\w-]+)\/(\d+)$/.exec(route);
+      if (!match) throw userError('无效的草稿图片');
+      const { draft } = await handle(match[1]);
+      const file = draft.attachments[Number(match[2])];
+      if (!file) throw userError('草稿中没有这张图片');
+      const info = await lstat(file);
+      if (!info.isFile() || info.size > maxScreenshotBytes) throw userError('图片无法预览');
+      const bytes = await readFile(file), mime = imageMime(bytes);
+      if (!mime) throw userError('此附件不是支持的图片');
+      return { url: `data:${mime};base64,${bytes.toString('base64')}`, digest: createHash('sha256').update(bytes).digest('hex') };
+    }
     if (method === 'GET' && route === '/api/activity') return { activity: generation?.view() || null };
     if (method === 'GET' && route.startsWith('/api/history/')) {
       return conversationHistory(await handle(route.slice('/api/history/'.length)), true);
@@ -449,13 +479,9 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
       const draft = await resolveLegacyImages(item.draft, body.choices, images);
       let rule = localImageFormat(draft), warning;
       if (images.length) {
-        const c = await config(), target = draft.target || c.backlog;
-        try {
-          if (!target?.project || target.origin !== c.backlog?.origin || target.project !== c.backlog?.project) throw new Error();
-          const project = await get(c, `projects/${target.project}`, deps);
-          if (project?.projectKey !== target.project || !['markdown', 'backlog'].includes(project.textFormattingRule)) throw new Error();
-          rule = project.textFormattingRule;
-        } catch { warning = '未能核对项目当前格式，正文使用本地草稿格式。'; }
+        const projectRule = await projectFormat(draft).catch(() => undefined);
+        if (projectRule) rule = projectRule;
+        else warning = '未能核对项目当前格式，正文使用本地草稿格式。';
       }
       const { description } = await deliveryContent(draft, rule, images);
       return { description, warning };
@@ -465,7 +491,7 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
         if (error.code === 'ENOENT') return null;
         throw error;
       });
-      return { draft: item && await dto(item) };
+      return { draft: item && await dto(item, { resolveFormat: true }) };
     }
     if (method === 'GET' && route.startsWith('/api/activity/')) {
       const id = route.slice('/api/activity/'.length);
@@ -886,9 +912,9 @@ export async function startWebServer(options = {}) {
     if (!trustedRequest(request, host, token, api)) return send(403, { error: '此请求未获本机应用授权，请从启动器重新打开网页' });
     try {
       if (!api) {
-        const assets = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'] };
-        if (request.method !== 'GET' || !assets[route]) return send(404, { error: '页面不存在' });
-        return send(200, await readFile(path.join(assetRoot, assets[route][0])), assets[route][1]);
+        const asset = webAssets.get(route);
+        if (request.method !== 'GET' || !asset) return send(404, { error: '页面不存在' });
+        return send(200, await readFile(asset[0]), asset[1] + '; charset=utf-8');
       }
       let body = {};
       if (request.method === 'POST') {

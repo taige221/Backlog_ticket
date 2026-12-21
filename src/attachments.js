@@ -157,7 +157,7 @@ export function imageTagNames(description) {
   return names;
 }
 
-export function localImageFormat(draft) {
+export function localImageFormat(draft, fallback = 'markdown') {
   if (draft.textFormattingRule) return draft.textFormattingRule;
   const formats = new Set();
   mapIssueImageTags(draft.description, tag => {
@@ -168,7 +168,7 @@ export function localImageFormat(draft) {
   if (bodyHeadings(draft.description, 'markdown').length) return 'markdown';
   // A single asterisk and a space is also a Markdown list item.
   const wikiHeading = bodyHeadings(draft.description, 'backlog').some(({ title }) => /^\*{2,6}\s+|^\*[^*\s]/.test(title));
-  return wikiHeading ? 'backlog' : 'markdown';
+  return wikiHeading ? 'backlog' : fallback;
 }
 
 // A legacy reference names the original file. Preserve its location and alt text,

@@ -5,6 +5,52 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { createWebApp, trustedRequest } from '../src/web-server.js';
 import { saveJson, exampleConfig } from '../src/config.js';
+import MarkdownIt from 'markdown-it/browser';
+import { createBodyRenderer } from '../web/render-body.js';
+
+test('票面渲染标题、编号、表格和只读检查项，代码示例与附件名保持字面内容', () => {
+  const render = createBodyRenderer(MarkdownIt), files = [{ name: 'a&b.png' }];
+  const source = '## 現状\n\n1. 第一步\n2. 第二步\n\n|字段|值|\n|---|---|\n|状态|`DRAFT`|\n\n- [x] QA\n\n![图][a&b.png]\n\n`![图][a&b.png]`\n\n<em>文字</em>';
+  const html = render(source, 'markdown', files);
+  for (const token of ['<h2>現状</h2>', '<ol>', '<li>第二步</li>', '<table>', '<code>DRAFT</code>', 'type="checkbox" disabled checked', '&lt;em&gt;']) assert(html.includes(token), token);
+  assert.equal(html.match(/data-file-index=/g).length, 1);
+  assert(html.includes('<code>![图][a&amp;b.png]</code>'));
+  const wiki = '* 現状\n+ 一\n+ 二\n\n#image(a&b.png)\n\n{code}\n* 見出し\n#image(a&b.png)\n{/code}';
+  const rendered = render(wiki, 'backlog', files);
+  assert.match(rendered, /<h1>現状<\/h1>[\s\S]*<ol>[\s\S]*<li>二<\/li>/);
+  assert.equal(rendered.match(/data-file-index=/g).length, 1);
+  assert(rendered.includes('<code>* 見出し\n#image(a&amp;b.png)'));
+  assert(!render(wiki, 'backlog', files, [{ name: 'a&b.png' }]).includes('data-file-index'));
+  assert(!render('![远程图片](https://example.test/photo.png)', 'markdown').includes('<img'));
+});
+
+test('Backlog 仅解析支持的记法，不吞掉关联票、字段或字面量', () => {
+  const render = createBodyRenderer(MarkdownIt);
+  const ref = '[関連チケット]: https://example.test/view/DEMO-42';
+  const wiki = [ref, '* 現状', '__VIEWSTATE__ と __EVENTTARGET__', '1. 番号', '## literal',
+    '+ 開く', '+ 保存', '- [x] QA', '|項目|値|h', '|__ID__|<em>名前</em>|', '{code:js}', '#image(a.png)', '{/code}'].join('\n');
+  for (const source of [ref, wiki]) {
+    const html = render(source, 'backlog');
+    assert(html.includes('[関連チケット]: '));
+    assert(html.includes('https://example.test/view/DEMO-42'));
+  }
+  const html = render(wiki, 'backlog', [{name: 'a.png'}]);
+  for (const part of ['<h1>現状</h1>', '__VIEWSTATE__ と __EVENTTARGET__', '1. 番号', '## literal',
+    '<ol>', 'type="checkbox" disabled checked', '<table>', '__ID__', '&lt;em&gt;名前&lt;/em&gt;', '<code>#image(a.png)']) assert(html.includes(part), part);
+  assert.doesNotMatch(html, /data-file-index|<strong>|<em>/);
+  assert.match(render('__ID__', 'markdown'), /<strong>ID<\/strong>/);
+});
+
+test('本地截图保留转义后的说明及文件名，原始引用和连续编号可核对', () => {
+  const render = createBodyRenderer(MarkdownIt);
+  const raw = '1. 打开\n2. 选择\n\n![操作前 <QA> & "说明"][a.png]\n\n3. 导出';
+  const html = render(raw, 'markdown', [{ name: 'a.png' }]);
+  assert.match(html, /data-file-index="0"/);
+  assert.match(html, /操作前 &lt;QA&gt; &amp; &quot;说明&quot;/);
+  assert.match(html, /a\.png/);
+  assert.match(html, /<ol start="3">/);
+  assert.doesNotMatch(html, /<QA>/);
+});
 
 const json = data => ({ ok: true, status: 200, json: async () => data });
 const backendTicket = {
@@ -47,6 +93,55 @@ async function fixture(t, { issueTypes, ...overrides } = {}) {
   return { ...app, root, filename, seen, get: route => app.dispatch('GET', `/api/${route}`), post: (route, body = {}) => app.dispatch('POST', `/api/${route}`, body) };
 }
 
+test('旧稿格式不明时只在打开当前项目草稿时核对，离线及其他项目保留原文', async t => {
+  let calls = 0, offline = false;
+  const app = await fixture(t, { fetchImpl: async url => {
+    calls++;
+    assert.equal(new URL(url).pathname, '/api/v2/projects/DEMO');
+    if (offline) throw new Error('offline');
+    return json({ id: 3, projectKey: 'DEMO', textFormattingRule: 'backlog' });
+  } });
+  await mkdir(path.join(app.root, 'drafts'));
+  const description = '* 現状\n+ 開く\n+ 保存\n\n* 期待\n表示する';
+  const target = { origin: 'https://fixture.backlog.com', project: 'DEMO' };
+  const old = { version: 1, summary: '旧稿', description, attachments: [], unknowns: [], target };
+  for (const [id, overrides] of Object.entries({ old: {}, other: { target: { ...target, project: 'OTHER' } }, known: { textFormattingRule: 'markdown' } })) {
+    await saveJson(path.join(app.root, 'drafts', id + '.json'), { ...old, ...overrides });
+  }
+  assert.equal((await app.get('state')).drafts.length, 3);
+  assert.equal((await app.get('drafts/known')).draft.textFormattingRule, 'markdown');
+  assert.equal((await app.get('drafts/other')).draft.textFormattingRule, 'plain');
+  assert.equal(calls, 0);
+  const { draft } = await app.get('drafts/old');
+  assert.equal(draft.textFormattingRule, 'backlog');
+  const html = createBodyRenderer(MarkdownIt)(draft.description, draft.textFormattingRule);
+  assert.match(html, /<h1>現状<\/h1>[\s\S]*<ol>/);
+  offline = true;
+  const fallback = (await app.get('drafts/old')).draft;
+  assert.equal(fallback.textFormattingRule, 'plain');
+  assert.equal(fallback.description, description);
+  assert.equal(calls, 2);
+});
+
+test('Backlog 关联票引用从草稿到确认框可见，复制与提交文本逐字一致', async t => {
+  const app = await fixture(t, { fetchImpl: async () => json({ id: 3, projectKey: 'DEMO', textFormattingRule: 'backlog' }) });
+  const description = '[関連チケット]: https://example.test/view/DEMO-42\r\n\r\n__VIEWSTATE__';
+  await mkdir(path.join(app.root, 'drafts'));
+  await saveJson(path.join(app.root, 'drafts', 'reference.json'), {
+    version: 1, summary: '关联票', textFormattingRule: 'backlog', description, attachments: [], unknowns: [],
+  });
+  const render = createBodyRenderer(MarkdownIt);
+  const { draft } = await app.get('drafts/reference');
+  const preview = await app.post('create/preview', { id: 'reference' });
+  for (const view of [draft, preview]) {
+    assert.equal(view.description, description);
+    const html = render(view.description, view.textFormattingRule);
+    assert.match(html, /\[関連チケット\]: <a href="https:\/\/example.test\/view\/DEMO-42"/);
+    assert.match(html, /__VIEWSTATE__/);
+  }
+  assert.equal((await app.post('draft/copy', { id: 'reference' })).description, preview.description);
+});
+
 test('旧稿同名附件在复核、编辑、预览与创建时保留各自名称和内容', async t => {
   const app = await fixture(t);
   const header = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -68,6 +163,12 @@ test('旧稿同名附件在复核、编辑、预览与创建时保留各自名�
     compareDraftId: 'legacy', compareIndices: [0, 1] });
   assert.equal(duplicateOf, 'screen-2.png');
   const preview = await app.post('create/preview', { id: 'legacy' });
+  assert.equal(draft.textFormattingRule, 'markdown');
+  assert.equal(preview.textFormattingRule, 'markdown');
+  const photo = await app.get('draft-image/legacy/1');
+  assert.equal(photo.digest, preview.attachments[1].digest);
+  assert.equal(photo.url, 'data:image/png;base64,' + (await readFile(files[1])).toString('base64'));
+  await assert.rejects(app.get('draft-image/legacy/2'), /没有这张图片/);
   assert.equal(preview.summary, '显示');
   assert.deepEqual(preview.attachments.map(file => file.name), ['screen.png', 'screen-2.png']);
   assert.notEqual(preview.attachments[0].digest, preview.attachments[1].digest);

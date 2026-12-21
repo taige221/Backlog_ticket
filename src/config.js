@@ -46,7 +46,7 @@ export function projectKey(value) {
   return value;
 }
 
-function repoProject(backlog) {
+function projectConfigKey(backlog) {
   if (!backlog?.origin || !backlog.project) return undefined;
   try { return `${httpUrl(backlog.origin, 'Backlog 地址', { originOnly: true })}/${projectKey(backlog.project)}`; }
   catch { return undefined; }
@@ -54,7 +54,7 @@ function repoProject(backlog) {
 
 export function migrateProjectRepo(config) {
   if (!config.repo || config.projectRepos !== undefined) return config;
-  const project = repoProject(config.backlog);
+  const project = projectConfigKey(config.backlog);
   // Preserve a standalone directory without assigning it to a future Backlog project.
   if (!project) return { ...config, projectRepos: {} };
   const { repo, ...rest } = config;
@@ -63,13 +63,13 @@ export function migrateProjectRepo(config) {
 
 export function selectedProjectRepo(config, target = config.backlog) {
   if (!target?.project) return config.repo;
-  const project = repoProject(target);
+  const project = projectConfigKey(target);
   return project ? migrateProjectRepo(config).projectRepos?.[project] : undefined;
 }
 
 export function withProjectRepo(config, repo, target = config.backlog) {
   config = migrateProjectRepo(config);
-  const project = repoProject(target);
+  const project = projectConfigKey(target);
   if (target?.project && !project) throw new Error('请先配置有效的 Backlog 站点与项目');
   const saved = config.projectRepos ?? {};
   if (typeof saved !== 'object' || Array.isArray(saved)) throw new Error('项目代码目录配置格式无效，未保存');
@@ -78,6 +78,14 @@ export function withProjectRepo(config, repo, target = config.backlog) {
   if (repo) projectRepos[project] = repo;
   else delete projectRepos[project];
   return { ...config, projectRepos };
+}
+
+export function selectedProjectWritingRules(config, target) {
+  const key = projectConfigKey(target);
+  const rules = key && config.projectWritingRules?.[key];
+  if (rules == null) return undefined;
+  if (typeof rules !== 'string') throw new Error('当前项目的 projectWritingRules 必须是写作规则文本');
+  return rules.trim() || undefined;
 }
 
 export async function loadConfig(filename, { allowMissing = false } = {}) {

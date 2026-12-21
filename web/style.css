@@ -46,3 +46,28 @@
 #mapping-fields label{display:grid;gap:5px;margin:12px 0;overflow-wrap:anywhere}
 #mapping-fields select,#copy-text{width:100%;padding:8px}
 #copy-text{min-height:200px}
+
+/* Both previews read like the same ticket, regardless of the surrounding pane. */
+.ticket-markup { white-space: normal; font: 13px/1.7 var(--sans); overflow-wrap: anywhere; }
+.ticket-markup :is(h1, h2, h3, h4, h5, h6) { margin: 1.25em 0 .4em; font: 650 1.06em/1.45 var(--sans); letter-spacing: normal; }
+.ticket-markup :is(h1, h2) { font-size: 1.16em; }
+.ticket-markup p, .ticket-markup blockquote, .ticket-markup :is(ol, ul) { margin: .45em 0 .8em; }
+.ticket-markup :is(ol, ul) { padding-inline-start: 1.8em; font-size: inherit; }
+.ticket-markup li + li { margin-top: .2em; }
+.ticket-markup > :first-child { margin-top: 0; }
+.ticket-markup > :last-child { margin-bottom: 0; }
+.ticket-markup blockquote { border-left: 3px solid var(--line); padding-left: .85em; color: var(--muted); }
+.ticket-markup code { font: .93em var(--mono); background: var(--tint); border-radius: 3px; padding: .08em .25em; }
+.ticket-markup pre { overflow-x: auto; padding: .75em; background: var(--tint); white-space: pre; font: 12px/1.55 var(--mono); border-radius: 4px; }
+.ticket-markup pre code { padding: 0; background: none; }
+.ticket-markup table { display: block; overflow-x: auto; border-collapse: collapse; margin: .75em 0; }
+.ticket-markup :is(th, td) { padding: .3em .65em; border: 1px solid var(--line); text-align: start; }
+.ticket-markup th { background: var(--tint); }
+.ticket-markup .ticket-image { display: inline-flex; flex-direction: column; max-width: 100%; color: var(--muted); font-size: 12px; }
+.ticket-markup .ticket-image img { display: block; max-width: 100%; max-height: 25rem; object-fit: contain; object-position: left; }
+.ticket-markup .ticket-caption { color: var(--ink); font-size: 13px; }
+.ticket-body-header { display: flex; justify-content: space-between; align-items: center; margin: 12px 0; }
+.ticket-body-header h3 { margin: 0; font-size: 12px; color: var(--muted); }
+.body-view { color: var(--teal); font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
+.ticket-markup.ticket-source { white-space: pre-wrap; font: 12px/1.8 var(--mono); }
+#confirm-body { margin: .65em 0 1em; }

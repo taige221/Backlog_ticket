@@ -22,7 +22,7 @@ async function submissionContent(draft, target, project, files, imageFiles) {
   const summary = categorySummary(draft.summary, draft.category);
   validateDraft({ ...draft, summary });
   const attachments = await Promise.all(files.map(async (file, i) => ({ name: names[i], digest: await attachmentDigest(file) })));
-  const content = { summary, description, attachments, target, issueType: draft.issueType, category: draft.category,
+  const content = { summary, description, textFormattingRule: project.textFormattingRule, attachments, target, issueType: draft.issueType, category: draft.category,
     startDate: draft.startDate, dueDate: draft.dueDate, assignee: draft.assignee, notifiedUsers: draft.notifiedUsers };
   const fingerprint = createHash('sha256').update(JSON.stringify(content)).digest('hex');
   return { ...content, fingerprint, titleWarning: titleCategoryWarning(summary, draft.category) };

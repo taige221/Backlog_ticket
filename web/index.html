@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light">
   <title>Ticket · 起票工作台</title>
   <link rel="stylesheet" href="/style.css">
-  <script src="/app.js" defer></script>
+  <script type="module" src="/app.js"></script>
 </head>
 <body>
   <div class="workspace">
@@ -61,7 +61,7 @@
           <header class="document-toolbar"><div class="document-heading"><span class="eyebrow">当前草稿</span><span id="document-status" class="document-status">等待整理</span></div><button id="draft-toggle" class="draft-toggle" type="button" aria-expanded="false" aria-controls="draft-content">展开草稿</button></header>
           <div id="draft-content" class="draft-content" hidden>
           <div id="document-empty" class="document-empty"><div class="paper-symbol" aria-hidden="true"><span></span><span></span><span></span></div><h2>你的工单，从这里成形。</h2><p>对话生成的标题、正文和附件<br>会显示在这里，随时检查。</p><span class="document-empty-label">描述 → 整理 → 确认</span></div>
-          <article id="document" class="document" hidden><div id="document-meta" class="document-meta"></div><h2 id="draft-title"></h2><p id="title-warning" class="field-warning" hidden></p><button id="resolve-images" type="button" class="secondary-button" hidden data-mutation>核对同名截图</button><div id="draft-fields" class="draft-fields"></div><div id="draft-body" class="draft-body"></div><div id="unknowns" class="unknowns" hidden><h3>待确认事项</h3><ul id="unknown-list"></ul></div><section id="draft-sources" class="unknowns" hidden><h3>起票资料</h3><ul id="source-list"></ul></section><div id="document-files" class="document-files"></div><a id="issue-link" class="issue-link" target="_blank" rel="noopener noreferrer" hidden></a></article>
+          <article id="document" class="document" hidden><div id="document-meta" class="document-meta"></div><h2 id="draft-title"></h2><p id="title-warning" class="field-warning" hidden></p><button id="resolve-images" type="button" class="secondary-button" hidden data-mutation>核对同名截图</button><div id="draft-fields" class="draft-fields"></div><div class="ticket-body-header"><h3>草稿正文</h3><button id="draft-view" class="body-view" type="button" aria-controls="draft-body">查看原文</button></div><div id="draft-body" class="draft-body ticket-markup"></div><div id="unknowns" class="unknowns" hidden><h3>待确认事项</h3><ul id="unknown-list"></ul></div><section id="draft-sources" class="unknowns" hidden><h3>起票资料</h3><ul id="source-list"></ul></section><div id="document-files" class="document-files"></div><a id="issue-link" class="issue-link" target="_blank" rel="noopener noreferrer" hidden></a></article>
           <form id="draft-editor" class="document-editor" hidden>
             <label for="edit-title">标题</label><input id="edit-title" type="text" required maxlength="255" data-edit-control>
             <label for="edit-body">正文</label><textarea id="edit-body" required maxlength="40000" rows="16" spellcheck="false" aria-describedby="edit-hint" data-edit-control></textarea>
@@ -105,7 +105,7 @@
     </form>
   </dialog>
   <dialog id="copy-manually" class="confirm-dialog" aria-labelledby="copy-manually-title"><h2 id="copy-manually-title">手动复制正文</h2><p id="copy-hint"></p><textarea id="copy-text" readonly aria-label="提交正文"></textarea><form method="dialog" class="confirm-actions"><button class="secondary-button">关闭</button><button id="copy-saved" type="button" class="primary-button" hidden>复制已保存正文</button></form></dialog>
-  <dialog id="confirm-create" class="confirm-dialog" aria-labelledby="confirm-title"><span class="eyebrow">最后确认</span><h2 id="confirm-title">创建这张工单？</h2><p id="confirm-summary"></p><p id="confirm-title-warning" class="field-warning" hidden></p><div id="confirm-target" class="confirm-target"></div><div class="confirm-content"><h3>提交正文</h3><pre id="confirm-body"></pre><section id="confirm-attachments" hidden><h3>随工单上传的附件</h3><ul id="confirm-files"></ul></section></div><div class="confirm-actions"><button id="create-cancel" class="secondary-button">继续检查</button><button id="create-confirm" class="primary-button" data-mutation>创建工单</button></div></dialog>
+  <dialog id="confirm-create" class="confirm-dialog" aria-labelledby="confirm-title"><span class="eyebrow">最后确认</span><h2 id="confirm-title">创建这张工单？</h2><p id="confirm-summary"></p><p id="confirm-title-warning" class="field-warning" hidden></p><div id="confirm-target" class="confirm-target"></div><div class="confirm-content"><div class="ticket-body-header"><h3>提交正文</h3><button id="confirm-view" class="body-view" type="button" aria-controls="confirm-body">查看原文</button></div><div id="confirm-body" class="ticket-markup"></div><section id="confirm-attachments" hidden><h3>随工单上传的附件</h3><ul id="confirm-files"></ul></section></div><div class="confirm-actions"><button id="create-cancel" class="secondary-button">继续检查</button><button id="create-confirm" class="primary-button" data-mutation>创建工单</button></div></dialog>
   <dialog id="submission-check" class="submission-dialog" aria-labelledby="submission-check-title">
     <div class="dialog-header"><h2 id="submission-check-title">核对创建结果</h2><button id="submission-check-close" class="icon-button" type="button" aria-label="关闭核对" data-mutation>×</button></div>
     <p class="dialog-intro">找到对应工单后，查看正文和创建信息，再确认关联。</p>

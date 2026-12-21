@@ -32,6 +32,23 @@ async function fixture(t, overrides = {}) {
   };
 }
 
+test('项目正文格式变化时即使提交文本相同也要重新确认，不能发起上传或创建', async t => {
+  let textFormattingRule = 'markdown';
+  const f = await fixture(t, { '/api/v2/projects/DEMO': () => json({ id: 17, projectKey: 'DEMO', textFormattingRule }) });
+  const file = path.join(f.root, 'notes.txt');
+  await writeFile(file, 'notes');
+  const current = { ...draft, description: '* 現状\n+ 開く\n+ 保存', attachments: [file] };
+  const first = await previewSubmission(current, config, f);
+  textFormattingRule = 'backlog';
+  const next = await previewSubmission(current, config, f);
+  assert.equal(next.description, first.description);
+  assert.notEqual(next.fingerprint, first.fingerprint);
+  await assert.rejects(submitDraft(current, config, { ...f, expectedFingerprint: first.fingerprint }), /重新预览/);
+  assert(!f.seen.some(item => item.method === 'POST'));
+  await submitDraft(current, config, { ...f, expectedFingerprint: next.fingerprint });
+  assert.equal(f.seen.find(item => item.path.endsWith('/issues')).body.get('description'), current.description);
+});
+
 test('实际查询项目、类型、优先级与负责人ID，上传附件后只创建一次并保存回执', async t => {
   const f = await fixture(t), file = path.join(f.root, 'fixture.txt');
   await writeFile(file, 'fixture data');

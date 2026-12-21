@@ -29,7 +29,8 @@ await access(nodeLicense);
 await mkdir(path.join(output, 'runtime'), { recursive: true });
 for (const directory of ['src', 'bin', 'web', 'licenses']) await cp(path.join(root, directory), path.join(output, directory), { recursive: true });
 await cp(path.join(root, 'package.json'), path.join(output, 'package.json'));
-for (const dependency of ['playwright', 'playwright-core']) await cp(path.join(root, 'node_modules', dependency), path.join(output, 'node_modules', dependency), { recursive: true });
+// markdown-it/browser is a self-contained bundle, including its runtime dependencies.
+for (const dependency of ['playwright', 'playwright-core', 'markdown-it']) await cp(path.join(root, 'node_modules', dependency), path.join(output, 'node_modules', dependency), { recursive: true });
 await cp(process.execPath, path.join(output, 'runtime', process.platform === 'win32' ? 'node.exe' : 'node'));
 await cp(rg, path.join(output, 'runtime', process.platform === 'win32' ? 'rg.exe' : 'rg'));
 await cp(nodeLicense, path.join(output, 'licenses', 'Node-LICENSE'));

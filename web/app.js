@@ -1,4 +1,7 @@
-'use strict';
+import MarkdownIt from './markdown-it.mjs';
+import { createBodyRenderer } from './render-body.js';
+
+const renderBody = createBodyRenderer(MarkdownIt);
 
 const $ = id => document.getElementById(id);
 const sessionKey = 'ticket-local-token';
@@ -266,6 +269,38 @@ function safeIssueUrl(value) {
   } catch { return null; }
 }
 
+function showTicketBody(area, draftId, content) {
+  const node = $(area + '-body'), toggle = $(area + '-view');
+  const known = ['markdown', 'backlog'].includes(content.textFormattingRule);
+  const display = raw => {
+    node.classList.toggle('ticket-source', raw);
+    toggle.textContent = raw ? '查看预览' : '查看原文';
+    if (raw) node.textContent = content.description;
+    else renderTicketBody(node, draftId, content);
+  };
+  toggle.hidden = !known;
+  toggle.onclick = () => display(!node.classList.contains('ticket-source'));
+  display(!known);
+}
+
+function renderTicketBody(node, draftId, content) {
+  // Render trusted parser output only. Editor, clipboard and submission use the source string.
+  node.innerHTML = renderBody(content.description, content.textFormattingRule, content.attachments, content.imageBindings);
+  const images = new Map();
+  for (const ref of node.querySelectorAll('[data-file-index]')) {
+    const index = Number(ref.dataset.fileIndex), file = content.attachments[index];
+    if (!images.has(index)) images.set(index, api(`draft-image/${draftId}/${index}`));
+    images.get(index).then(({ url, digest }) => {
+      if (!ref.isConnected) return;
+      if (file.digest && digest !== file.digest) throw new Error('图片已变化');
+      const img = el('img');
+      img.src = url;
+      img.alt = ref.querySelector('.ticket-caption')?.textContent || file.name;
+      ref.prepend(img);
+    }).catch(() => { ref.append('（无法预览）'); });
+  }
+}
+
 function renderDraft() {
   if (current) conversationId = current.rootId;
   renderIssueFields();
@@ -283,7 +318,16 @@ function renderDraft() {
   $('title-warning').textContent = current.titleWarning || '';
   $('title-warning').hidden = !current.titleWarning;
   $('resolve-images').hidden = !current.imageBindings?.length;
-  $('draft-body').textContent = current.description;
+  const selected = current;
+  showTicketBody('draft', selected.id, selected);
+  if (selected.textFormattingRule === 'plain' && config.backlogKeyConfigured && config.project) {
+    // Display the original immediately; a slow project lookup must not replace another draft.
+    api(`drafts/${selected.id}`).then(({ draft }) => {
+      if (current !== selected || !draft || draft.description !== selected.description || draft.textFormattingRule === 'plain') return;
+      selected.textFormattingRule = draft.textFormattingRule;
+      showTicketBody('draft', selected.id, selected);
+    }).catch(() => { /* The original remains readable offline. */ });
+  }
   $('draft-fields').textContent = [current.assignee && `负责人：${current.assignee}`, current.startDate && `开始日期：${current.startDate}`, current.dueDate && `截止日期：${current.dueDate}`, current.notifiedUsers?.length && `通知：${current.notifiedUsers.join('、')}`].filter(Boolean).join('\n');
   $('unknowns').hidden = !current.unknowns?.length;
   $('unknown-list').replaceChildren(...(current.unknowns || []).map(item => el('li', typeof item === 'string' ? item : JSON.stringify(item))));
@@ -1298,7 +1342,7 @@ $('create').addEventListener('click', () => run(async () => {
   $('confirm-title-warning').textContent = preview.titleWarning || '';
   $('confirm-title-warning').hidden = !preview.titleWarning;
   $('confirm-target').textContent = [preview.target.origin, preview.target.project, preview.issueType, preview.category, languages[current.language], `${preview.startDate} → ${preview.dueDate}`, preview.assignee && `负责人：${preview.assignee}`, preview.notifiedUsers?.length && `通知：${preview.notifiedUsers.join('、')}`].filter(Boolean).join(' / ');
-  $('confirm-body').textContent = preview.description;
+  showTicketBody('confirm', current.id, preview);
   const seen = new Map();
   $('confirm-files').replaceChildren(...preview.attachments.map(({ name, digest }) => {
     const duplicate = seen.get(digest);
