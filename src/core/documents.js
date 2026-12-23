@@ -1,4 +1,4 @@
-import { attachmentKind, documentSignature } from './references.js';
+import { attachmentKind, availableAttachmentName, documentSignature } from './references.js';
 import { spreadsheet } from './spreadsheet.js';
 
 const maxBytes = 10 * 1024 * 1024;
@@ -162,9 +162,11 @@ export function localDocuments(container, options) {
   const selected = () => [...previews].map(([file, preview]) =>
     ({ name: file.name, size: file.size, parts: preview.selected() })).filter(file => file.parts.length);
   async function add(files, task) {
-    for (const file of files) {
+    for (const blob of files) {
       if (previews.size >= 5) throw new Error('最多同时预览 5 份文档。');
-      const preview = await documentPreview(file, file, options, task);
+      // Keep one stable label for the preview, model input and any background retry.
+      const file = { name: availableAttachmentName(blob.name, [...previews.keys()]), size: blob.size };
+      const preview = await documentPreview(file, blob, options, task);
       const card = node('div');
       const remove = button('移除', () => {
         preview.close();

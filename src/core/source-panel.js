@@ -3,6 +3,37 @@ import { attachmentKind, documentType, attachmentParent, maxComments, maxRelated
 
 export const commentCount = issues => issues.reduce((sum, issue) => sum + (issue.comments?.length || 0), 0);
 
+// Keep previews for the part of the typed list that is still selected. A partially
+// entered identifier is handled by the caller before replacing any selections.
+export function splitTargets(issues, targets) {
+  const retained = [], pending = [];
+  for (const { key, commentIds } of targets) {
+    const issue = issues.find(item => item.key === key);
+    if (!issue) {
+      pending.push({ key, commentIds });
+      continue;
+    }
+    const selected = new Map((issue.comments || []).map(row => [row.id, row]));
+    const comments = commentIds.map(id => selected.get(id)).filter(Boolean);
+    const added = commentIds.filter(id => !selected.has(id));
+    retained.push({ ...issue, comments });
+    if (added.length) pending.push({ key, commentIds: added });
+  }
+  return { retained, pending };
+}
+
+// Panel actions can happen before all typed tickets or comments have been read.
+// Keep the typed order, but never re-add a ticket or comment removed from the panel.
+export function panelTargets(targets, before, after) {
+  const groups = new Map(targets.map(({ key }) => [key, new Set()]));
+  for (const { key } of before) if (!after.some(issue => issue.key === key)) groups.delete(key);
+  for (const { key, comments } of after) groups.set(key, new Set(comments.map(row => row.id)));
+  for (const { key, commentIds } of splitTargets(before, targets).pending) {
+    for (const id of commentIds) groups.get(key)?.add(id);
+  }
+  return [...groups].map(([key, ids]) => ({ key, commentIds: [...ids] }));
+}
+
 // Build the full selection before replacing the current one, even when adding comments to an existing issue.
 export async function loadSources(issues, targets, read) {
   const keys = new Set([...issues, ...targets].map(item => item.key));
@@ -46,14 +77,17 @@ export function mergeCommentPage(issue, result) {
 }
 
 function changesSince(before, after) {
-  const changes = [];
-  if (before.summary !== after.summary || before.description !== after.description) changes.push('标题或正文已更新');
+  const changes = [], review = [];
+  if (before.summary !== after.summary || before.description !== after.description) review.push('标题或正文已更新');
   const previous = new Map((before.comments || []).map(row => [row.id, row]));
   for (const row of after.comments || []) {
     const old = previous.get(row.id);
     if (!old) changes.push('已选评论 #' + row.id);
-    else if (old.content !== row.content || old.updated !== row.updated ||
-        old.attachmentIds.join() !== row.attachmentIds.join()) changes.push('评论 #' + row.id + ' 已更新');
+    else if (old.content !== row.content || old.updated !== row.updated || old.created !== row.created ||
+        old.attachmentIds.join() !== row.attachmentIds.join() || old.inferred !== row.inferred ||
+        old.missingAttachmentIds?.join() !== row.missingAttachmentIds?.join()) {
+      review.push('评论 #' + row.id + ' 已更新');
+    }
   }
   const old = before.attachments || [], files = after.attachments || [];
   for (const file of files) {
@@ -64,7 +98,7 @@ function changesSince(before, after) {
   for (const file of old) {
     if (!files.some(item => item.id === file.id)) changes.push('移除附件 ' + file.name);
   }
-  return changes.join('，');
+  return { changes, review };
 }
 
 const node = (tag, text = '') => {
@@ -118,16 +152,17 @@ export function sourcePanel(container, { run, read, update, add, changed, scope,
   }
 
   function reconcile(before, after, refresh) {
-    const changes = changesSince(before, after);
-    const messages = changes ? [changes] : refresh ? ['已刷新，已选资料没有变化。'] : [];
+    const { changes, review } = changesSince(before, after);
     for (const [index, value] of previews) {
       if (value.key !== after.key) continue;
       const fresh = after.attachments?.find(file => file.id === value.id);
       if (fresh && fresh.name === value.name && fresh.size === value.size) continue;
-      if (value.selected || value.doc?.selected().length) messages.push('已取消选择 ' + value.name);
+      if (value.selected || value.doc?.selected().length) review.push('已取消选择 ' + value.name);
       release(index);
     }
-    if (messages.length) notices.set(after.key, messages.join(' '));
+    const message = [...review, ...changes].join('，');
+    if (message || refresh) notices.set(after.key, message || '已刷新，已选资料没有变化。');
+    return review;
   }
 
   async function load(targets, task, focus) {
@@ -141,14 +176,22 @@ export function sourcePanel(container, { run, read, update, add, changed, scope,
       next[index] = mergeCommentPage(issue, page);
     }
     task?.throwIfAborted();
+    const affected = [];
     for (const issue of next) {
       const before = current.find(row => row.key === issue.key);
       if (!before || before === issue) continue;
       if (refreshedPages.has(issue.key)) pages.set(issue.key, refreshedPages.get(issue.key));
       else pages.delete(issue.key);
-      reconcile(before, issue, true);
+      const review = reconcile(before, issue, true);
+      if (review.length) affected.push({ key: issue.key, review });
     }
-    update(next, focus);
+    update(next, affected[0]?.key || focus);
+    // An explicit read already gives the user a chance to review. An implicit read
+    // during generation must stop before any text or vision request is sent.
+    if (affected.length) {
+      const detail = affected.map(({ key, review }) => key + '：' + review.join('，')).join('。');
+      return detail + '。本次未发送给 AI，请核对关联资料后再次生成。';
+    }
   }
 
   function selected() {

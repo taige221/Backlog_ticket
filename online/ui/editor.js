@@ -53,7 +53,7 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
   const currentType = () => option(fields.types, el('issue-type').value);
   const selectedFiles = new Set();
   const urls = [];
-  let record, references = [], files = [], unknowns = [], imageNotes = [];
+  let record, references = [], files = [], unknowns = [], imageNotes = [], sourceImageFiles = [];
   let releasePreview, controller, timer, fade, saving = Promise.resolve();
   let changes = 0, persisted = 0, selectedVersion = '';
   // Inputs for the next model call belong to the working copy. Only edits to the
@@ -112,7 +112,7 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
   function snapshot(commit) {
     return {
       request: request.value, related: el('related').value, material: el('material').value,
-      references, imageNotes, instruction: el('instruction').value, unknowns,
+      references, imageNotes, sourceImageFiles, instruction: el('instruction').value, unknowns,
       typeId: field('types', 'typeId', 'issue-type'), language: el('language').value,
       categoryId: field('categories', 'categoryId', 'category'), assigneeId: field('users', 'assigneeId', 'assignee'),
       summary: title.value, description: body.value, ticketEdited: !commit && ticketEdited, committed: commit,
@@ -236,6 +236,7 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
 
   function showReferences(issues, focus) {
     references = issues;
+    sourceImageFiles = sourceImageFiles.filter(file => issues.some(issue => issue.key === file.key));
     el('reference-count').textContent = issues.length
       ? '已关联 ' + issues.length + ' / ' + maxRelatedIssues + ' 张'
       : '可选 · 最多 ' + maxRelatedIssues + ' 张';
@@ -351,6 +352,7 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
     files = next?.files ?? [];
     selectedFiles.clear();
     imageNotes = data.imageNotes || [];
+    sourceImageFiles = data.sourceImageFiles ?? [];
     documents.clear();
     sources.clear();
     showReferences(data.references ?? issueList(data.reference));
@@ -430,10 +432,11 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
     if (!input) throw new Error('请填写本项目的工单编号或链接。');
     const targets = parseIssueTargets(input, scope());
     notify('正在读取关联工单与指定评论…');
-    await sources.load(targets, task, targets.find(item => item.commentIds.length)?.key);
+    const review = await sources.load(targets, task, targets.find(item => item.commentIds.length)?.key);
     if (!suggested) el('related').value = '';
     updateScope();
     notify('已关联 ' + references.length + ' 张工单，已选 ' + commentCount(references) + ' 条评论。');
+    return review;
   }
 
   async function generate(task) {
@@ -449,11 +452,15 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
     }
     const direct = !references.length && !related && singleIssue.test(raw);
     if (sendOriginal && (related || direct)) {
-      await loadReference(related || raw, task);
+      const review = await loadReference(related || raw, task);
       // A pasted comment is now an explicit selection. Removing it must also remove it on the next revision.
       if (direct && raw.includes('#comment-')) {
         request.value = '';
         updateScope();
+      }
+      if (review) {
+        view('sources');
+        throw new Error(review);
       }
     }
     const input = {
@@ -505,14 +512,22 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
       input.images.push({ name: file.name, text: result.text });
     }
     notify('正在整理工单草稿…');
-    // Use original tags and file anchors only for local output checks, outside the Worker payload.
-    const delivery = { references: sendOriginal ? { issues: references, sourceFiles } : undefined,
+    // Resolve image tags locally even on revisions without reuse. Never persist or resend preview bytes.
+    const anchors = new Map();
+    for (const { key, id, name, commentId, image } of [...(initial ? [] : sourceImageFiles), ...sourceFiles]) {
+      if (image) anchors.set(key + '/' + id, { key, id, name, commentId, image });
+    }
+    const nextImages = [...anchors.values()];
+    const delivery = { references: { issues: references, sourceFiles: nextImages },
       localNames: files.map(file => file.name) };
     const result = await api.generate(input, { ...options, delivery });
     task.throwIfAborted();
     title.value = result.summary;
     body.value = result.description;
-    if (mode !== 'title') showUnknowns(result.unknowns);
+    if (mode !== 'title') {
+      sourceImageFiles = nextImages;
+      showUnknowns(result.unknowns);
+    }
     imageNotes = [...imageNotes.filter(row => !selectedFiles.has(row.name)), ...input.images];
     selectedFiles.clear();
     if (sendOriginal) { sources.deselect(); documents.deselect(); }

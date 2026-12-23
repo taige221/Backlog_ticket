@@ -545,6 +545,46 @@ try {
   assert.doesNotMatch(await panel.textContent(), /第四版|新增设计/);
   console.log('PASS refresh selected comments, invalidate removed files, avoid same-name substitution and preserve history');
 
+  // Generating can load a newly pasted comment. It must not silently change existing evidence.
+  await go('new-draft');
+  await L('issue-type').selectOption('1');
+  comment.content = '评审时待确认';
+  comment.changeLog = [];
+  addition.changeLog = [];
+  issue.attachments = [{ id: 11, name: '说明.md', size: Buffer.byteLength(text) }];
+  await L('related').fill('A-77#comment-23');
+  await go('read-reference');
+  await panel.getByText('读取附件').click();
+  await ready();
+  await panel.getByLabel('发送给 AI').check();
+  await L('related').fill('A-77#comment-24');
+  const beforeChange = f.provider.modelCalls.length;
+  comment.content = '变更后已确认';
+  await go('generate');
+  assert.equal(f.provider.modelCalls.length, beforeChange, '已选评论变更后应在模型调用前停下');
+  assert.match(await L('feedback-text').innerText(), /A-77.*评论 #23 已更新.*核对/);
+  assert.match(await panel.innerText(), /变更后已确认/);
+  assert.equal(await panel.locator('input:checked').count(), 3);
+  assert.equal(await val('related'), '');
+
+  // The attachment is independent of either comment, so only the selected file changes.
+  issue.attachments = [];
+  await L('related').fill('A-77#comment-24');
+  await go('generate');
+  assert.equal(f.provider.modelCalls.length, beforeChange, '已选附件单独失效时也要停下');
+  assert.match(await L('feedback-text').innerText(), /A-77.*已取消选择 说明\.md.*核对/);
+  assert.match(await panel.innerText(), /已取消选择 说明\.md/);
+  assert.equal(await panel.locator('input:checked').count(), 2);
+  assert.equal(await val('related'), '');
+  await L('related').fill('A-77#comment-24');
+  await go('generate');
+  await saved();
+  assert.equal(f.provider.modelCalls.length, beforeChange + 1);
+  assert.match(lastInput().references.material, /变更后已确认/);
+  assert.match(lastInput().references.material, /新增设计仅供参考/);
+  assert.doesNotMatch(lastInput().references.material, /评审时待确认|下载链接有效期/);
+  console.log('PASS implicit refresh pauses before sending a changed comment or dropping a selected file');
+
   // Selecting only files must not select their parent comments or collapse duplicate filenames.
   const uploads = [
     { id: 11, name: 'doc.txt', bytes: 'old' },
@@ -594,6 +634,29 @@ try {
   assert.equal(await val('draft-body'), anchor + '\n' + anchor);
   assert.equal(await L('files').locator('li').count(), 0);
   console.log('PASS attachment-only provenance, duplicate filenames, private comments and source image links');
+  const afterImage = f.provider.modelCalls.length;
+  for (const reuse of [false, true]) {
+    if (reuse) {
+      await p.reload();
+      await ready();
+      await L('reuse').check();
+    }
+    await L('instruction').fill('精简说明');
+    await go('generate');
+    await saved();
+    assert.equal(await val('draft-body'), anchor + '\n' + anchor, '修订必须保留已知的原票图片出处');
+    assert.equal(await L('files').locator('li').count(), 0);
+    assert.doesNotMatch(JSON.stringify(lastInput()), /sourceFiles|source\.png|操作截图|data:image|未勾选的评论正文/);
+    if (!reuse) assert.equal(lastInput().references, undefined);
+  }
+  assert.equal(f.provider.modelCalls.length, afterImage + 2, '修订时不能再次发送原票图片');
+  await go('new-draft');
+  await L('issue-type').selectOption('1');
+  await L('related').fill('A-77');
+  await go('generate');
+  await saved();
+  assert.doesNotMatch(await val('draft-body'), /#comment-303/, '新稿不能沿用其他草稿的图片出处');
+  console.log('PASS source image links survive revisions with and without reuse, including reload');
   f.provider.overrides.delete('model');
 
   // The worker serves readers after authentication. Preview a PDF from a comment and a local workbook.
@@ -640,6 +703,10 @@ try {
   await workbook.locator('select').selectOption(String(labels.findIndex(t => t.includes('图片'))));
   await ready();
   await workbook.getByLabel(/发送图片/).check();
+  await chooseDoc.setInputFiles({ name: 'worksheet.xlsx', mimeType: 'application/octet-stream', buffer: xlsxData });
+  await ready();
+  assert.equal(await workbook.count(), 2);
+  assert.equal(await workbook.last().locator('select').getAttribute('aria-label'), 'worksheet-2.xlsx 选择表格或图像');
   assert.equal(f.provider.modelCalls.length, previousCalls);
   assert.match(await L('send-scope').textContent(), /2 张文档画面/);
   await go('generate');
@@ -649,7 +716,7 @@ try {
   assert.match(selectedDocs, /仕様書\.pdf · 第 2 页.*\n截图识别结果/);
   assert.match(selectedDocs, /本地文档 worksheet\.xlsx .*图表.*\n标题或轴名 月別件数/);
   assert.match(selectedDocs, /本地文档 worksheet\.xlsx .*图片.*\n截图识别结果/);
-  assert.doesNotMatch(selectedDocs, /data:image|UNSELECTED_SHEET|A1 対象月|届出書類|第 3 页/);
+  assert.doesNotMatch(selectedDocs, /worksheet-2\.xlsx|data:image|UNSELECTED_SHEET|A1 対象月|届出書類|第 3 页/);
   assert.equal(await L('files').locator('li').count(), 0);
   assert.equal(await p.locator('.doc-preview input:checked').count(), 0);
   await saved();

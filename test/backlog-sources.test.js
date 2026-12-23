@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseIssueTargets, targetLines, suggestedLinks } from '../src/core/references.js';
+import { availableAttachmentName, parseIssueTargets, targetLines, suggestedLinks } from '../src/core/references.js';
 import { checkSelection } from '../src/core/documents.js';
-import { loadSources, mergeCommentPage } from '../src/core/source-panel.js';
+import { loadSources, mergeCommentPage, panelTargets, splitTargets } from '../src/core/source-panel.js';
 import { readSource } from '../src/core/backlog-sources.js';
 import { sourceMaterial } from '../src/core/editor-draft.js';
 import { draftDescriptionForBacklog } from '../src/attachments.js';
@@ -19,6 +19,37 @@ const issue = {
 const input = issue.issueKey;
 const comment = { id: 201, issueId: 420, projectId: 3, content: '![image][screen.png]',
   createdUser: { name: 'private' }, changeLog: [{ field: 'attachment', attachmentInfo: { id: 52 } }] };
+
+test('编辑多票输入只保留仍选中的票和评论校验信息，新增评论需单独读取', () => {
+  const chosen = { id: 201, digest: 'checked' };
+  const first = { key: input, comments: [chosen, { id: 204 }], attachments: issue.attachments };
+  const old = [first, { key: 'DEMO-43', comments: [] }];
+  const targets = parseIssueTargets('DEMO-44 DEMO-42#comment-201 DEMO-42#comment-203', scope);
+  assert.deepEqual(splitTargets(old, targets), {
+    retained: [{ ...first, comments: [chosen] }],
+    pending: [{ key: 'DEMO-44', commentIds: [] }, { key: input, commentIds: [203] }],
+  });
+  assert.deepEqual(splitTargets(old, parseIssueTargets(input, scope)), {
+    retained: [{ ...first, comments: [] }], pending: [],
+  });
+  const { retained } = splitTargets(old, targets);
+  assert.deepEqual(panelTargets(targets, retained, [{ ...first, comments: [] }]), [
+    { key: 'DEMO-44', commentIds: [] }, { key: input, commentIds: [203] },
+  ]);
+  assert.deepEqual(panelTargets(targets, retained, []), [{ key: 'DEMO-44', commentIds: [] }]);
+  assert.equal(first.comments.length, 2);
+});
+
+test('同名 PDF 和表格跳过已占编号，忽略大小写及 Unicode 等价写法', () => {
+  const taken = [{ name: '仕様書.pdf' }, { name: '仕様書-2.PDF' }, { name: 'café.xls' }];
+  assert.equal(availableAttachmentName('仕様書.pdf', taken), '仕様書-3.pdf');
+  assert.equal(availableAttachmentName('cafe\u0301.xls', taken), 'cafe\u0301-2.xls');
+  assert.equal(availableAttachmentName('仕様書.xlsx', taken), '仕様書.xlsx');
+  const long = '表'.repeat(83) + '.xlsx';
+  const alias = availableAttachmentName(long, [{ name: long }]);
+  assert.match(alias, /-2\.xlsx$/);
+  assert.ok(Buffer.byteLength(alias) <= 255);
+});
 
 test('同一票的多个评论保留精确锚点，正文只建议同项目本站链接', () => {
   const a = url + '#comment-201', b = url + '#comment-203';

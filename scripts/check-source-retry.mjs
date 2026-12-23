@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import * as XLSX from '@e965/xlsx';
 import { startWebServer } from '../src/web-server.js';
 import { saveJson, exampleConfig } from '../src/config.js';
 
@@ -21,6 +22,9 @@ const paused = Promise.withResolvers();
 const release = Promise.withResolvers();
 async function fetchImpl(url, options) {
   const route = new URL(url).pathname;
+  if (route.endsWith('/issues/DEMO-78')) return Response.json({
+    issueKey: 'DEMO-78', id: 78, projectId: 3, summary: '第二张票', description: '第二张票的正文', attachments: [],
+  });
   if (route.endsWith('/issues/DEMO-77')) return Response.json({
     issueKey: 'DEMO-77', summary: '测试', description: '原票内容', id: 77, projectId: 3,
     attachments: [{ id: 1, name: 'doc.txt', size: data.length }, { id: 2, name: 'demo.png', size: png.length },
@@ -84,11 +88,27 @@ try {
   await checkSelection();
 
   comment.content = '今日上线';
+  const related = el('related-issue');
+  await related.focus();
+  await related.press('End');
+  await related.pressSequentially(' DEMO-');
+  assert.equal(await panel.isHidden(), true);
+  await related.pressSequentially('78');
+  await checkSelection();
+  await el('related-keys').getByLabel('移除 DEMO-78').click();
+  assert.equal(await related.inputValue(), 'DEMO-77#comment-200');
+  await checkSelection();
+  await related.fill('DEMO-77#comment-200 DEMO-78');
   await send();
+  assert.equal(submissions[0].sourceAttachments?.length, 3, '追加票号时丢失了原票附件');
+  assert.equal(submissions[0].sourceComments?.[0].id, 200);
+  assert.ok(submissions[0].sourceComments[0].digest);
+  assert.equal(calls.length, 0, '已预览评论在追加关联票后仍需核对');
+  console.log('PASS appending a second ticket preserves selected files and comment checks');
   assert.match(await el('notice').textContent(), /#comment-200 已变更.*刷新关联资料/);
   assert.equal(calls.length, 0);
   await checkSelection();
-  await panel.getByText('刷新关联资料').click();
+  await panel.locator('details[data-issue="DEMO-77"]').getByText('刷新关联资料').click();
   await panel.getByText(comment.content).waitFor();
   await send();
   assert.equal(calls.length, 1);
@@ -124,6 +144,7 @@ try {
     assert.match(request.sourceAttachments[0].digest, /^[0-9a-f]{64}$/);
   }
   for (const call of calls) {
+    assert.deepEqual(call.references.issues.map(item => item.key), ['DEMO-77', 'DEMO-78']);
     assert.match(call.references.material, /今日上线/);
     assert.match(call.references.material, /附件 ID 3，.*DEMO-77#comment-201）\nDownload 42/);
     assert.deepEqual(call.references.sourceImages, [{ id: 2, name: 'demo.png', url: origin + '/view/DEMO-77#comment-201' }]);
@@ -133,6 +154,30 @@ try {
   assert.equal(await el('source-list').getByText(/doc\.txt/).getAttribute('href'), origin + '/view/DEMO-77#comment-201');
   assert.deepEqual(errors, []);
   console.log('PASS background retry, unchanged digests, changed file blocked and original comment anchor preserved');
+
+  await el('new-chat').click();
+  await page.locator('#reference-form summary').click();
+  const docs = el('documents');
+  for (const [price, allowed] of [[2000, '否'], [1300, '是']]) {
+    const book = XLSX.utils.book_new();
+    const sheet = XLSX.utils.aoa_to_sheet([['单价', '是否可下载'], [price, allowed]]);
+    XLSX.utils.book_append_sheet(book, sheet, '明细');
+    await docs.locator('input[type=file]').setInputFiles({
+      name: '需求.xlsx', mimeType: 'application/octet-stream', buffer: XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }),
+    });
+    await docs.getByText(new RegExp(String(price))).waitFor();
+    await docs.locator('.doc-preview').last().getByLabel(/发送文字/).check();
+  }
+  const names = await docs.locator('strong').allTextContents();
+  assert.deepEqual(names, ['需求.xlsx', '需求-2.xlsx']);
+  await el('request').fill('对比两份文档中的单价和下载规则');
+  await send();
+  const material = calls.at(-1).references.material;
+  assert.deepEqual(submissions.at(-1).documents.map(file => file.name), names);
+  assert.match(material, /本地文档 需求\.xlsx · 明细 · A1 至 B2\n[^\n]*\n[^\n]*\nA2 2000\nB2 否/);
+  assert.match(material, /本地文档 需求-2\.xlsx · 明细 · A1 至 B2\n[^\n]*\n[^\n]*\nA2 1300\nB2 是/);
+  assert.deepEqual(errors, []);
+  console.log('PASS same-name workbooks have distinct labels in the preview and model input');
 } finally {
   release.resolve();
   await browser?.close();

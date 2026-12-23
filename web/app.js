@@ -1,7 +1,7 @@
 import MarkdownIt from './markdown-it.mjs';
-import { parseIssueTargets, sourceIssues, targetLines } from './references.js';
+import { availableAttachmentName, parseIssueTargets, sourceIssues, targetLines } from './references.js';
 import { checkSelection, localDocuments } from './documents.js';
-import { sourcePanel } from './source-panel.js';
+import { panelTargets, sourcePanel, splitTargets } from './source-panel.js';
 import { createBodyRenderer } from './render-body.js';
 
 const renderBody = createBodyRenderer(MarkdownIt);
@@ -86,6 +86,7 @@ function activeGeneration() {
 }
 
 let loadedIssues = [];
+let sourceTargets = [];
 let sourceOrigin;
 const sourceScope = () => ({ origin: sourceOrigin });
 async function readSource(input, extra) {
@@ -99,10 +100,10 @@ async function readSource(input, extra) {
 }
 
 function updateSources(issues, focus) {
-  loadedIssues = issues;
-  $('related-issue').value = targetLines(issues.map(({ key, comments }) =>
-    ({ key, commentIds: comments.map(row => row.id) })));
-  sourcePanelView.draw(issues, focus);
+  sourceTargets = panelTargets(sourceTargets, loadedIssues, issues);
+  loadedIssues = splitTargets(issues, sourceTargets).retained;
+  $('related-issue').value = targetLines(sourceTargets);
+  sourcePanelView.draw(loadedIssues, focus);
   updateReferenceCaption();
 }
 
@@ -118,6 +119,8 @@ const sourcePanelView = sourcePanel($('source-panel'), {
 
 function resetSources() {
   loadedIssues = [];
+  sourceTargets = [];
+  $('source-panel').hidden = false;
   sourcePanelView.clear();
   sourcePanelView.draw([]);
 }
@@ -126,6 +129,21 @@ $('read-sources').addEventListener('click', () => run(async () => {
   const targets = parseIssueTargets($('related-issue').value, sourceScope());
   await sourcePanelView.load(targets.map(target => ({ ...target, refresh: true })), undefined, targets[0].key);
 }));
+
+function syncSourceInput() {
+  const value = $('related-issue').value.trim();
+  if (!value) return resetSources();
+  try { sourceTargets = parseIssueTargets(value, sourceScope()); }
+  catch {
+    // Keep the last valid previews while typing, but don't let panel actions overwrite invalid input.
+    sourceTargets = null;
+    $('source-panel').hidden = true;
+    return;
+  }
+  $('source-panel').hidden = false;
+  loadedIssues = splitTargets(loadedIssues, sourceTargets).retained;
+  sourcePanelView.draw(loadedIssues);
+}
 
 function updateReferenceCaption() {
   const input = $('related-issue');
@@ -153,8 +171,8 @@ function updateReferenceCaption() {
     remove.setAttribute('aria-label', '移除 ' + key);
     remove.addEventListener('click', () => {
       if (input.disabled) return;
-      if (loadedIssues.length) return updateSources(loadedIssues.filter(item => item.key !== key));
       input.value = targetLines(targets.filter(item => item.key !== key));
+      syncSourceInput();
       updateReferenceCaption();
     });
     chip.append(el('span', key), remove);
@@ -233,7 +251,7 @@ async function run(action, settingsError = false, allowEditing = false) {
   updateControls();
   notify('');
   $('settings-error').hidden = true;
-  try { await action(); }
+  try { return await action(); }
   catch (error) {
     if (settingsError) {
       $('settings-error').textContent = error.message;
@@ -687,25 +705,6 @@ function readFile(file) {
 
 const modelImage = file => ['image/png', 'image/jpeg', 'image/webp'].includes(file.type);
 
-function availableAttachmentName(name, attachments) {
-  const key = value => value.trim().normalize('NFC').toLowerCase();
-  const used = new Set(attachments.map(file => key(file.name)));
-  if (!used.has(key(name))) return name;
-
-  const filename = name.trim();
-  const dot = filename.lastIndexOf('.');
-  const extension = dot > 0 ? filename.slice(dot) : '';
-  const stem = filename.slice(0, filename.length - extension.length);
-  const encoder = new TextEncoder();
-  for (let number = 2; ; number++) {
-    const suffix = `-${number}${extension}`;
-    let candidate = stem + suffix;
-    if (encoder.encode(candidate).length > 255) candidate = `attachment${suffix}`;
-    if (encoder.encode(candidate).length > 255) candidate = `attachment-${number}`;
-    if (!used.has(key(candidate))) return candidate;
-  }
-}
-
 async function uploadFile(file, attachments) {
   if (file.size > 10 * 1024 * 1024) throw new Error(`“${file.name}”超过 10 MB，请压缩后重试。`);
   const name = availableAttachmentName(file.name, attachments);
@@ -831,7 +830,7 @@ $('composer').addEventListener('submit', event => {
     reuseReferences: event.submitter === $('reuse-references'),
   });
 });
-$('related-issue').addEventListener('input', resetSources);
+$('related-issue').addEventListener('input', syncSourceInput);
 for (const id of ['related-issue', 'reference-material']) $(id).addEventListener('input', updateReferenceCaption);
 
 function restoreGenerationEdit(task) {
@@ -983,6 +982,19 @@ async function generate(request, { language = current?.language || config.langua
   }
   closeMenus();
   notify('');
+  if (!current && !sourceTargets) {
+    notify('请核对关联工单编号或链接。', true);
+    return;
+  }
+  const pending = !current && loadedIssues.length ? splitTargets(loadedIssues, sourceTargets).pending : [];
+  if (pending.length) {
+    const ready = await run(async () => {
+      const review = await sourcePanelView.load(pending, undefined, pending[0].key);
+      if (review) throw new Error(review);
+      return true;
+    });
+    if (!ready) return;
+  }
   const id = crypto.randomUUID(), rootId = conversationId, revising = !!current;
   const input = $('request').value;
   const relatedIssue = revising ? undefined : $('related-issue').value.trim() || undefined;

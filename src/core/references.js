@@ -5,6 +5,25 @@ export const maxRelatedLength = 8192;
 const maxImage = 10 * 1024 * 1024;
 const maxText = 128 * 1024;
 
+export function availableAttachmentName(name, attachments) {
+  const key = value => value.trim().normalize('NFC').toLowerCase();
+  const used = new Set(attachments.map(file => key(file.name)));
+  if (!used.has(key(name))) return name;
+
+  const filename = name.trim();
+  const dot = filename.lastIndexOf('.');
+  const extension = dot > 0 ? filename.slice(dot) : '';
+  const stem = filename.slice(0, filename.length - extension.length);
+  const encoder = new TextEncoder();
+  for (let number = 2; ; number++) {
+    const suffix = `-${number}${extension}`;
+    let candidate = stem + suffix;
+    if (encoder.encode(candidate).length > 255) candidate = `attachment${suffix}`;
+    if (encoder.encode(candidate).length > 255) candidate = `attachment-${number}`;
+    if (!used.has(key(candidate))) return candidate;
+  }
+}
+
 export function documentType(name) {
   if (/\.pdf$/i.test(name)) return 'application/pdf';
   if (/\.xlsx$/i.test(name)) return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
