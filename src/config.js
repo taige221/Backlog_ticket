@@ -2,6 +2,9 @@ import { readFile, mkdir, writeFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
+import { ticketLanguage, httpUrl, projectKey } from './core/fields.js';
+
+export { ticketLanguages, ticketLanguage, httpUrl, projectKey } from './core/fields.js';
 
 // Symbols survive object spread but are omitted by JSON.stringify(config).
 export const credentials = Symbol('credentials');
@@ -13,13 +16,6 @@ export const exampleConfig = {
   repo: '', language: 'zh-CN',
 };
 
-export const ticketLanguages = { 'zh-CN': '简体中文', ja: '日本語', en: 'English' };
-
-export function ticketLanguage(value) {
-  if (typeof value !== 'string' || !Object.hasOwn(ticketLanguages, value)) throw new Error('请选择起票语言：简体中文、日文或英文');
-  return value;
-}
-
 export async function rememberLanguage(filename, language) {
   ticketLanguage(language);
   const original = await readFile(filename, 'utf8').catch(error => { if (error.code === 'ENOENT') return null; throw error; });
@@ -28,22 +24,6 @@ export async function rememberLanguage(filename, language) {
 
 export function resolveConfigFile(filename, env = process.env) {
   return path.resolve(filename || env.TICKET_CONFIG || path.join(homedir(), '.config', 'backlog-ticket', 'config.json'));
-}
-
-export function httpUrl(value, label, { originOnly = false } = {}) {
-  let url;
-  try { url = new URL(value); } catch { throw new Error(`${label} 必须是有效 URL`); }
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if ((url.protocol !== 'https:' && !(local && url.protocol === 'http:')) || url.username || url.password || url.search || url.hash) {
-    throw new Error(`${label} 仅允许 HTTPS（本地服务可用 HTTP），不能含凭据、查询参数或片段`);
-  }
-  if (originOnly && !['', '/'].includes(url.pathname)) throw new Error(`${label} 只能包含站点域名`);
-  return originOnly ? url.origin : url.href.replace(/\/$/, '');
-}
-
-export function projectKey(value) {
-  if (typeof value !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(value)) throw new Error('请配置有效的 Backlog 项目 key');
-  return value;
 }
 
 function projectConfigKey(backlog) {

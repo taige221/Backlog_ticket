@@ -59,7 +59,7 @@ const backendTicket = {
   status: { name: '处理中' }, updated: '2026-11-17T05:36:11Z',
   createdUser: { name: 'PRIVATE_USER' },
 };
-async function fixture(t, { issueTypes, ...overrides } = {}) {
+async function fixture(t, { issueTypes, issueSource, modelDescription, ...overrides } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'ticket-web-test-')), filename = path.join(root, 'config.json');
   const c = { ...exampleConfig, model: { ...exampleConfig.model, name: 'test-model' }, backlog: { origin: 'https://fixture.backlog.com', project: 'DEMO' } };
   await saveJson(filename, c);
@@ -79,13 +79,14 @@ async function fixture(t, { issueTypes, ...overrides } = {}) {
       }
       const foundIssue = { id: 51, projectId: 3, issueKey: 'DEMO-51', summary: '手机布局问题', description: '官网已创建的内容', updated: '2026-11-07T00:00:00Z' };
       if (route.endsWith('/issues') && options.method === 'GET') return json([foundIssue]);
+      if (issueSource && route.includes('/issues/DEMO-77')) return issueSource(route);
       if (route.endsWith('/issues/DEMO-51')) return json(foundIssue);
       if (route.endsWith('/issues/DEMO-84')) return json(backendTicket);
       if (route.includes('/issues/')) return { ok: false, status: 404 };
       if (route.endsWith('/issues')) return json({ id: 51, issueKey: 'DEMO-51' });
       if (route.endsWith('/responses')) {
         const body = JSON.parse(options.body), request = JSON.parse(body.input[0].content[0].text);
-        return json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ summary: request.previousDraft ? '修改后标题' : request.report, description: '## 現状\n\n用户报告待确认\n\n## 期待\n\n显示正常', unknowns: ['待研发确认'] }) }] }] });
+        return json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ summary: request.previousDraft ? '修改后标题' : request.report, description: modelDescription ?? '## 現状\n\n用户报告待确认\n\n## 期待\n\n显示正常', unknowns: ['待研发确认'] }) }] }] });
       }
       return json({ id: 3, projectKey: route.split('/').at(-1), name: '测试项目', textFormattingRule: 'markdown' });
     }, ...overrides });
@@ -337,11 +338,25 @@ test('离线旧稿按正文中的图片记法判断格式，忽略列表和代�
   }
 });
 
+const sourceOrigin = 'https://fixture.backlog.com';
+
+test('切换站点后拒绝旧页面的关联工单、评论、附件和生成请求，不访问新站点同号工单', async t => {
+  const app = await fixture(t);
+  const input = 'DEMO-77';
+  for (const stale of ['https://other.backlog.com', undefined]) {
+    for (const extra of [{}, { kind: 'comments' }, { kind: 'comment', id: 42 }, { kind: 'attachment', id: 5 }]) {
+      await assert.rejects(app.post('reference', { input, sourceOrigin: stale, ...extra }), { status: 409 });
+    }
+    await assert.rejects(app.post('draft', { relatedIssue: input, sourceOrigin: stale, uploadIds: [] }), { status: 409 });
+  }
+  assert.deepEqual(app.seen, []);
+});
+
 test('关联票截图改用原票链接，修改草稿只在明确选择时重发资料快照', async t => {
   const app = await fixture(t);
   const url = 'https://fixture.backlog.com/view/DEMO-84';
   const material = 'GET /api/forms/target-procedures/{procedureId}\ntypeKbn 是独立 query 参数。缺失或类型不匹配时返回 400。';
-  const { draft } = await app.post('draft', { relatedIssue: url, referenceMaterial: material, uploadIds: [] });
+  const { draft } = await app.post('draft', { sourceOrigin, relatedIssue: url, referenceMaterial: material, uploadIds: [] });
   assert.match(draft.summary, /前端配合/);
   assert.deepEqual(draft.sources, {
     issue: { key: 'DEMO-84', url, summary: backendTicket.summary, truncated: undefined }, materialLength: material.length,
@@ -372,11 +387,165 @@ test('关联票截图改用原票链接，修改草稿只在明确选择时重�
   assert(!app.seen.some(item => item.route.endsWith('/issues') && item.method === 'POST'));
 });
 
+test('指定评论和勾选的原票附件是独立资料，不保存图片、不上传、不向模型暴露未选附件', async t => {
+  const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0]);
+  const content = '默认按时间排序';
+  const app = await fixture(t, { issueSource(route) {
+    if (route.endsWith('/comments/42')) return json({ id: 42, issueId: 77, projectId: 3, content: '改用新图 ![image][图.png]',
+      createdUser: { name: 'private' }, changeLog: [{ field: 'attachment', attachmentInfo: { id: 8 } }] });
+    if (route.endsWith('/attachments/8')) return new Response(image);
+    if (route.endsWith('/attachments/9')) return new Response(content);
+    return json({ ...backendTicket, issueKey: 'DEMO-77', projectId: 3, id: 77,
+      attachments: [{ id: 8, name: '图.png', size: image.length }, { id: 9, name: '规则.md', size: Buffer.byteLength(content) },
+        { id: 10, name: 'private.txt', size: 3 }] });
+  } });
+  const input = 'DEMO-77';
+  const preview = await app.post('reference', { sourceOrigin, input });
+  assert.equal(preview.attachments.length, 3);
+  const sourceAttachments = [];
+  for (const { name, id } of preview.attachments.slice(0, 2)) {
+    const read = await app.post('reference', { sourceOrigin, input, kind: 'attachment', id });
+    sourceAttachments.push({ key: input, id, name, digest: read.digest });
+  }
+  const relatedIssue = 'https://fixture.backlog.com/view/DEMO-77#comment-42';
+  const { draft } = await app.post('draft', { sourceOrigin, relatedIssue, sourceAttachments, uploadIds: [] });
+  assert.deepEqual(draft.attachments, []);
+  assert.deepEqual(draft.sources.issue.commentIds, [42]);
+  const sent = () => JSON.parse(app.seen.filter(item => item.route.endsWith('/responses')).at(-1).body).input[0].content;
+  const refs = JSON.parse(sent()[0].text).references;
+  assert.deepEqual(refs.sourceImages, [{ id: 8, name: '图.png', url: relatedIssue }]);
+  assert.ok(refs.material.includes(content) && refs.material.includes('改用新图') && refs.material.includes(relatedIssue));
+  assert.doesNotMatch(JSON.stringify(refs), /private|PRIVATE_USER|!\[image\]/);
+  assert.equal(sent()[1].image_url, 'data:image/png;base64,' + image.toString('base64'));
+  assert.ok(!app.seen.some(item => item.route.endsWith('/attachments/10') || item.route.endsWith('/attachment')));
+  await app.post('revise', { id: draft.id, instruction: '按原资料修订', reuseReferences: true });
+  assert.equal(sent().length, 1);
+  assert.equal(JSON.parse(sent()[0].text).references.material, refs.material);
+  assert.equal(JSON.parse(sent()[0].text).references.sourceImages, undefined);
+  image[9]++;
+  await assert.rejects(app.post('draft', { sourceOrigin, relatedIssue, uploadIds: [], sourceAttachments }), /附件已变更/);
+  assert.equal(app.seen.filter(item => item.route.endsWith('/responses')).length, 2);
+});
+
+test('仅选同名附件时分别验证上传评论、保留 ID 与出处，不复用未选评论正文', async t => {
+  const input = 'DEMO-77', name = 'doc.txt';
+  const attachments = [11, 12].map(id => ({ id, name, size: 3 }));
+  const app = await fixture(t, { issueSource(route) {
+    if (route.includes('/comments/')) {
+      const id = Number(route.split('/').at(-1));
+      return json({ id, issueId: 77, projectId: 3, content: '隐藏的评论正文' + id,
+        changeLog: [{ field: 'attachment', attachmentInfo: { id: id - 290 } }] });
+    }
+    if (route.includes('/attachments/')) return new Response(route.endsWith('/11') ? 'old' : 'new');
+    return json({ ...backendTicket, issueKey: input, projectId: 3, id: 77, attachments });
+  } });
+  const sourceAttachments = await Promise.all(attachments.map(async ({ id }) => {
+    const { digest } = await app.post('reference', { sourceOrigin, input, kind: 'attachment', id });
+    return { key: input, id, name, digest, commentId: id + 290 };
+  }));
+  const request = { sourceOrigin, relatedIssue: input, sourceComments: [], uploadIds: [], sourceAttachments };
+  await assert.rejects(app.post('draft', { ...request, sourceAttachments: [{ ...sourceAttachments[0], commentId: 302 }] }),
+    /附件与评论不匹配/);
+  const { draft } = await app.post('draft', request);
+  const calls = app.seen.filter(item => item.route.endsWith('/responses'));
+  assert.equal(calls.length, 1);
+  const refs = JSON.parse(JSON.parse(calls[0].body).input[0].content[0].text).references;
+  assert.match(refs.material, /doc\.txt（附件 ID 11，https:\/\/fixture.backlog.com\/view\/DEMO-77#comment-301）\nold/);
+  assert.match(refs.material, /doc\.txt（附件 ID 12，https:\/\/fixture.backlog.com\/view\/DEMO-77#comment-302）\nnew/);
+  assert.equal(draft.sources.issue.commentIds, undefined);
+  assert.deepEqual(draft.sources.sourceFiles.map(({ id, commentId }) => [id, commentId]), [[11, 301], [12, 302]]);
+  const saved = await readFile(path.join(app.root, 'drafts', draft.id + '.json'), 'utf8');
+  assert.doesNotMatch(JSON.stringify(refs) + saved, /隐藏的评论正文/);
+});
+
+test('纯附件评论没有内联标记时，草稿、复制和提交预览都回指评论，不上传原票图片', async t => {
+  const input = 'DEMO-77', name = 'source.png', id = 11;
+  const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const app = await fixture(t, { modelDescription: '## 現状\n\n![image][source.png]\n\n## 期待\n\n#image(source.png)',
+    issueSource(route) {
+      if (route.endsWith('/comments/301')) return json({ id: 301, issueId: 77, projectId: 3, content: null,
+        changeLog: [{ field: 'attachment', attachmentInfo: { id } }] });
+      if (route.endsWith('/attachments/11')) return new Response(image);
+      return json({ ...backendTicket, description: '没有图片标记', issueKey: input, projectId: 3, id: 77,
+        attachments: [{ id, name, size: image.length }] });
+    } });
+  const { digest } = await app.post('reference', { sourceOrigin, input, kind: 'attachment', id });
+  const { draft } = await app.post('draft', { sourceOrigin, relatedIssue: input + '#comment-301', uploadIds: [],
+    sourceAttachments: [{ key: input, id, name, digest }] });
+  const link = '（截图见原票 ' + sourceOrigin + '/view/' + input + '#comment-301）';
+  assert.equal(draft.description, '## 現状\n\n' + link + '\n\n## 期待\n\n' + link);
+  assert.equal((await app.post('draft/copy', { id: draft.id })).description, draft.description);
+  const preview = await app.post('create/preview', { id: draft.id });
+  assert.equal(preview.description, draft.description);
+  assert.deepEqual(preview.attachments, []);
+  assert.doesNotMatch(await readFile(path.join(app.root, 'drafts', draft.id + '.json'), 'utf8'), /data:image|iVBORw0K/);
+});
+
+test('已预览评论在生成前发生同长度改写、时间或附件变化时拦截，刷新后才发送', async t => {
+  const input = 'DEMO-77', id = 301;
+  const row = { id, issueId: 77, projectId: 3, content: '暂不上线', updated: '2026-12-01T12:00:00Z' };
+  const app = await fixture(t, { issueSource(route) {
+    if (route.endsWith('/comments/301')) return json(row);
+    if (route.endsWith('/comments')) return json([row]);
+    return json({ ...backendTicket, issueKey: input, projectId: 3, id: 77 });
+  } });
+  const read = () => app.post('reference', { input, sourceOrigin, kind: 'comment', id });
+  const page = await app.post('reference', { input, sourceOrigin, kind: 'comments' });
+  const submit = digest => app.post('draft', { sourceOrigin, relatedIssue: input + '#comment-' + id, uploadIds: [],
+    sourceComments: [{ key: input, id, digest }] });
+  let { digest } = page.comments[0];
+  assert.equal(digest, (await read()).digest);
+  for (const change of [{ content: '今日上线' }, { updated: '2026-12-02T12:00:00Z' },
+    { changeLog: [{ field: 'attachment', attachmentInfo: { id: 88 } }] }]) {
+    Object.assign(row, change);
+    await assert.rejects(submit(digest), /DEMO-77#comment-301 已变更.*刷新关联资料/);
+    digest = (await read()).digest;
+  }
+  assert.equal(app.seen.filter(item => item.route.endsWith('/responses')).length, 0);
+  await submit(digest);
+  const calls = app.seen.filter(item => item.route.endsWith('/responses'));
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].body, /今日上线/);
+  assert.doesNotMatch(calls[0].body, /暂不上线|digest/);
+});
+
+test('批量关联后只展示来源摘要，生成使用全部正文，修订时可重用原始快照', async t => {
+  const app = await fixture(t);
+  const relatedIssue = 'demo-51，https://fixture.backlog.com/view/DEMO-51\n[DEMO-84](https://fixture.backlog.com/view/DEMO-84) 【設計】旧标题';
+  const { draft } = await app.post('draft', { sourceOrigin, relatedIssue, referenceMaterial: '接口补充', uploadIds: [] });
+  const latest = () => JSON.parse(JSON.parse(app.seen.filter(item => item.route.endsWith('/responses')).at(-1).body).input[0].content[0].text);
+  assert.deepEqual(draft.sources.issues.map(i => i.key), ['DEMO-51', 'DEMO-84']);
+  assert.ok(draft.sources.issues.every(i => !Object.hasOwn(i, 'description')));
+  const initial = latest();
+  assert.match(initial.report, /前端配合/);
+  assert.equal(initial.references.material, '接口补充');
+  assert.equal(initial.references.issues[0].description, '官网已创建的内容');
+  assert.equal(initial.references.issues[1].summary, backendTicket.summary);
+  assert.match(initial.references.issues[1].description, /截图见原票 https:\/\/fixture.backlog.com\/view\/DEMO-84/);
+  assert.doesNotMatch(JSON.stringify(initial), /旧标题|PRIVATE_USER|source\.png/);
+  const { draft: reopened } = await app.get('drafts/' + draft.id);
+  assert.deepEqual(reopened.sources, draft.sources);
+  const { draft: revised } = await app.post('revise', { id: reopened.id, instruction: '只改标题' });
+  assert.equal(latest().references, undefined);
+  await app.post('revise', { id: revised.id, instruction: '按关联票核对', reuseReferences: true });
+  assert.deepEqual(latest().references, initial.references);
+  assert.equal(app.seen.filter(item => item.route.includes('/issues/')).length, 2);
+});
+
+test('批量关联先校验整批，任意一张读取失败不调用模型也不创建残缺草稿', async t => {
+  const app = await fixture(t);
+  await assert.rejects(app.post('draft', { sourceOrigin, relatedIssue: 'DEMO-84\n[DEMO-51](https://other.test/view/DEMO-51)', uploadIds: [] }), /已配置的 Backlog/);
+  assert.equal(app.seen.length, 0);
+  await assert.rejects(app.post('draft', { sourceOrigin, relatedIssue: 'DEMO-84\nDEMO-999', uploadIds: [] }), /DEMO-999.*HTTP 404/);
+  assert(!app.seen.some(item => item.route.endsWith('/responses')));
+  assert.deepEqual((await app.get('state')).drafts, []);
+});
+
 test('关联票无法读取时停止生成，且工单链接只允许配置站点', async t => {
   const app = await fixture(t);
-  await assert.rejects(app.post('draft', { relatedIssue: 'https://other.test/view/DEMO-84', uploadIds: [] }), /已配置的 Backlog 站点/);
+  await assert.rejects(app.post('draft', { sourceOrigin, relatedIssue: 'https://other.test/view/DEMO-84', uploadIds: [] }), /已配置的 Backlog 站点/);
   assert.equal(app.seen.length, 0);
-  await assert.rejects(app.post('draft', { relatedIssue: 'demo-999', uploadIds: [] }), /HTTP 404/);
+  await assert.rejects(app.post('draft', { sourceOrigin, relatedIssue: 'demo-999', uploadIds: [] }), /HTTP 404/);
   assert(app.seen.some(item => item.route.endsWith('/issues/DEMO-999')));
   assert(!app.seen.some(item => item.route.endsWith('/responses')));
   assert.deepEqual((await app.get('state')).drafts, []);
@@ -1523,4 +1692,39 @@ test('preview startup retains the mutation lock until its session is registered'
   await assert.rejects(app.post('preview', { id: draft.id }), /已有官网预览/);
   await app.post('preview/close');
   assert(!app.seen.some(item => item.route.endsWith('/issues')));
+});
+
+test('本地文档和评论附带的文档只提供所选片段，校验原票摘要，不上传文档或在修订时重发', async t => {
+  const input = 'DEMO-77', bytes = Buffer.from('%PDF-1.5');
+  const app = await fixture(t, { issueSource(route) {
+    if (route.endsWith('/comments/42')) return json({ id: 42, issueId: 77, projectId: 3, content: '请参考文件',
+      changeLog: [{ field: 'attachment', attachmentInfo: { id: 8 } }] });
+    if (route.endsWith('/attachments/8')) return new Response(bytes);
+    return json({ ...backendTicket, issueKey: input, projectId: 3, id: 77,
+      attachments: [{ id: 8, name: '规格.pdf', size: bytes.length }] });
+  } });
+  const { digest } = await app.post('reference', { sourceOrigin, input, kind: 'attachment', id: 8 });
+  const dataUrl = 'data:image/jpeg;base64,' + Buffer.from([255, 216, 255, 217]).toString('base64');
+  const documents = [{ name: '集計.xlsx', size: 150, parts: [{ label: '表1 A1', text: '月別件数' }] }];
+  const sourceAttachments = [{ key: input, id: 8, name: '规格.pdf', commentId: 42, digest,
+    parts: [{ label: '第 2 页', dataUrl }, { label: '第 3 页', text: '所选文档片段' }] }];
+  const request = { sourceOrigin, uploadIds: [], documents, sourceAttachments, relatedIssue: input };
+  const { draft } = await app.post('draft', request);
+  const sent = () => JSON.parse(app.seen.filter(item => item.route.endsWith('/responses')).at(-1).body).input[0].content;
+  const refs = JSON.parse(sent()[0].text).references;
+  assert.match(refs.material, /本地文档 集計.xlsx · 表1 A1\n月別件数/);
+  assert.match(refs.material, /规格.pdf · 第 3 页.*#comment-42.*\n所选文档片段/);
+  assert.doesNotMatch(refs.material, /请参考文件|data:image/);
+  assert.equal(refs.sourceImages[0].name, '规格.pdf · 第 2 页');
+  assert.equal(sent()[1].image_url, dataUrl);
+  assert.deepEqual(draft.attachments, []);
+  await app.post('revise', { id: draft.id, instruction: '核对资料', reuseReferences: true });
+  assert.doesNotMatch(JSON.stringify(sent()), /所选文档片段|月別件数|data:image/);
+  bytes[6]++;
+  await assert.rejects(app.post('draft', request), /附件已变更/);
+  await assert.rejects(app.post('draft', { uploadIds: [], documents: [{ ...documents[0],
+    parts: [{ label: '伪造图像', dataUrl: 'https://invalid.example/image' }] }] }), /无效的文档画面/);
+  assert.equal(app.seen.filter(item => item.route.endsWith('/responses')).length, 2);
+  await app.post('draft', { uploadIds: [], documents });
+  assert.match(JSON.parse(sent()[0].text).references.material, /月別件数/);
 });

@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Ticket · 线上起票工作台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <aside aria-label="工作区导航">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">t.</span><span>Ticket<small>起票工作台</small></span></div>
+    <button id="new-draft" class="primary" type="button" data-editor-panel hidden><span aria-hidden="true">＋</span> 新建草稿</button>
+    <div class="projects" id="projects" hidden>
+      <label for="project-picker">可访问的项目 <span id="count"></span></label>
+      <nav id="project-list" aria-label="选择项目"></nav>
+      <select id="project-picker" aria-label="选择项目"></select>
+    </div>
+    <div class="recent" id="recent" data-editor-panel hidden>
+      <label for="draft-picker">本机草稿 <span id="draft-count"></span></label>
+      <nav id="draft-list" aria-label="本机草稿"></nav>
+      <select id="draft-picker" aria-label="本机草稿"></select>
+      <p id="local-note">草稿和截图仅存于此浏览器。共享电脑请使用独立浏览器配置。</p>
+    </div>
+    <div class="account">
+      <span id="user"></span>
+      <button type="button" id="logout">退出</button>
+    </div>
+  </aside>
+  <main>
+    <header>
+      <div class="location">线上工作台<span id="environment" hidden></span></div>
+      <button id="refresh" type="button">
+        <svg viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M16.5 8A6.8 6.8 0 1 0 16 13.2M16.5 3.5V8h-4.6"/>
+        </svg>
+        刷新权限
+      </button>
+    </header>
+    <section id="workspace" aria-live="polite" aria-atomic="true" aria-busy="true">
+      <svg class="ticket" viewBox="0 0 136 102" aria-hidden="true">
+        <g transform="rotate(-12 65 51)">
+          <rect x="15" y="17" width="91" height="59" rx="5" fill="#dfeae1"/>
+          <path d="M26 26h30" stroke="#739589"/>
+        </g>
+        <path fill="white" d="M32 27h86q5 0 5 5v17a7 7 0 0 0 0 14v17q0 5-5 5H32q-5 0-5-5V63a7 7 0 0 0 0-14V32q0-5 5-5Z"/>
+        <path d="M93 27v58" stroke-dasharray="2 4"/>
+        <path d="M46 45h29M46 54h20M46 67h10" stroke-width="2.5"/>
+        <path d="m102 55 4 4 7-8" stroke-width="2"/>
+      </svg>
+      <div class="project-info"><div id="key"></div><h1 id="project-name">正在确认访问权限</h1></div>
+      <p id="message"></p>
+      <a id="login" href="/auth/backlog/start" hidden>重新登录 Backlog</a>
+      <noscript>请启用 JavaScript 后重新打开工作台。</noscript>
+      <div id="draft-tools" data-editor-panel hidden>
+        <span id="save-state" role="status"></span>
+        <select id="version" aria-label="切换版本"></select>
+        <button id="duplicate" type="button">复制为新草稿</button>
+        <button id="remove-draft" type="button" class="danger" aria-label="删除草稿" title="删除草稿">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5h16M7 5V2.5h6V5M4.5 5l1 12h9l1-12M8.5 8v6m3-6v6"/></svg>
+        </button>
+      </div>
+    </section>
+    <section id="editor" data-editor-panel hidden aria-label="草稿工作区"></section>
+  </main>
+  <template id="editor-form">
+    <p id="field-warning" class="notice" hidden></p>
+    <p id="save-error" class="notice error" role="alert" hidden></p>
+    <div class="feedback" role="status" hidden>
+      <span id="feedback-text"></span>
+      <button type="button" id="stop-ai" hidden>停止</button>
+    </div>
+    <div class="mobile-switch">
+      <button type="button" data-view="sources" aria-pressed="true">起票资料</button>
+      <button type="button" data-view="ticket" aria-pressed="false">工单草稿</button>
+    </div>
+    <div class="desk" data-current="sources">
+      <section id="sources" class="pane" aria-labelledby="sources-label">
+        <div class="section-title">
+          <h2 id="sources-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8V4h13v13h-4M4 8h12v12H4zM7 12h6m-6 4h4"/></svg>起票资料</h2>
+          <button type="button" id="append-request" class="subtle">将描述加入正文 <span aria-hidden="true">↗</span></button>
+        </div>
+        <div class="block">
+          <label for="request">需求或问题描述</label>
+          <div class="drop-area">
+            <textarea id="request" rows="5" maxlength="12000" placeholder="例如，批量导出时日期比页面早一天。请说明操作步骤、实际结果和预期表现。"></textarea>
+            <div class="files-header">
+              <button type="button" id="add-files" class="subtle">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5 8.2 9 15.8a4.2 4.2 0 0 1-6-6l7.5-7.5a3 3 0 0 1 4.3 4.2l-7.5 7.4a1.5 1.5 0 0 1-2.1-2.1l6.5-6.5"/></svg>
+                添加截图
+              </button>
+              <input type="file" id="file-input" accept="image/png,image/jpeg,image/webp" multiple hidden>
+              <span id="file-count">可粘贴或拖入截图</span>
+            </div>
+          </div>
+          <ul id="files" aria-label="已选截图"></ul>
+          <p class="hint" id="file-hint">PNG、JPEG 或 WebP，最多 5 张，合计 10 MB。</p>
+        </div>
+        <div class="block">
+          <label for="related">关联工单 <small id="reference-count">可选 · 最多 5 张</small></label>
+          <div class="reference-row">
+            <textarea id="related" rows="2" autocomplete="off" spellcheck="false" placeholder="粘贴工单编号、详情链接或指定评论链接，建议每行一条"></textarea>
+            <button type="button" class="outline" id="read-reference">读取</button>
+          </div>
+          <p class="hint">指定评论链接会选中该条评论。展开工单可选其他评论、预览附件。原票附件仅勾选后发送，不会添加到新工单。</p>
+          <div id="reference" class="source-panel" aria-live="polite"></div>
+        </div>
+        <div id="documents" class="block documents"></div>
+        <details id="extra" class="block">
+          <summary>补充资料</summary>
+          <textarea id="material" aria-label="补充资料" rows="3" maxlength="10000" placeholder="粘贴相关规格、讨论记录或其他背景"></textarea>
+        </details>
+        <div id="ai" class="ai" hidden>
+          <div class="pair">
+            <label>AI 操作<select id="mode">
+              <option value="draft">生成草稿</option>
+              <option value="revise">修订草稿</option>
+              <option value="title">仅改标题</option>
+              <option value="translate">翻译草稿</option>
+            </select></label>
+            <label>模型<select id="model"></select></label>
+          </div>
+          <div id="revision-brief" class="block" hidden>
+            <label for="instruction">修改要求</label>
+            <textarea id="instruction" rows="3" maxlength="4000" placeholder="例如，保留复现步骤，简化标题"></textarea>
+            <label id="reuse-label" class="check"><input id="reuse" type="checkbox">一并发送原描述、关联工单和补充资料</label>
+          </div>
+          <p class="hint" id="send-scope"></p>
+          <button type="button" id="generate" class="primary"></button>
+        </div>
+        <p id="manual-note" class="notice" hidden>当前未启用 AI。可以将描述加入正文，再按项目模板手动整理。</p>
+      </section>
+      <section id="ticket" class="pane" aria-labelledby="ticket-label">
+        <div class="section-title">
+          <h2 id="ticket-label"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h11l5 5v13H4zM14 3v6h6M8 12h8m-8 4h6"/></svg>工单草稿</h2>
+          <div class="switch" aria-label="正文显示方式">
+            <button type="button" id="source-view" aria-pressed="true">原文</button>
+            <button type="button" id="preview-view" aria-pressed="false">预览</button>
+          </div>
+        </div>
+        <div class="metadata">
+          <label>工单类型<select id="issue-type"></select></label>
+          <label>语言<select id="language">
+            <option value="zh-CN">简体中文</option>
+            <option value="ja">日本語</option>
+            <option value="en">English</option>
+          </select></label>
+          <label>分类<select id="category"></select></label>
+          <label>负责人<select id="assignee"></select></label>
+        </div>
+        <div class="template-row" hidden>
+          <span id="template-name"></span>
+          <button type="button" id="apply-template" class="subtle">填入空白字段</button>
+        </div>
+        <div class="block">
+          <div class="line"><label for="draft-title">标题</label><button type="button" id="copy-title" class="subtle">复制标题</button></div>
+          <input id="draft-title" type="text" maxlength="255" autocomplete="off" placeholder="一句话概括问题或需求">
+        </div>
+        <div class="block document">
+          <div class="line">
+            <label for="draft-body">正文 <small id="format"></small></label>
+            <button type="button" id="copy-body" class="subtle">复制正文</button>
+          </div>
+          <textarea id="draft-body" rows="12" maxlength="40000" spellcheck="false" placeholder="在此输入或整理工单正文，内容自动保存在当前浏览器。"></textarea>
+          <article id="preview" aria-label="正文预览" hidden></article>
+        </div>
+        <div id="unknowns" class="notice" hidden><strong>待确认事项</strong><ul></ul></div>
+        <div class="actions">
+          <a id="backlog" target="_blank" rel="noopener noreferrer" hidden>打开 Backlog ↗</a>
+          <button type="button" id="save-version" class="outline">保存版本</button>
+          <button type="button" id="copy-all" class="primary">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="6" width="10" height="12" rx="1.5"/><path d="M4 14H3V2h10v1"/></svg>
+            复制整票
+          </button>
+        </div>
+        <p class="hint final-note">可复制标题和正文到 Backlog。截图原件需在官网手动添加。</p>
+      </section>
+    </div>
+  </template>
+</body>
+</html>

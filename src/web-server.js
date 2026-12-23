@@ -8,7 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig, resolveConfigFile, saveJson, modelConnection, backlogConnection, httpUrl, ticketLanguages, rememberLanguage, selectedProjectRepo } from './config.js';
 import { configuredProvider, providers, setupSection } from './setup.js';
 import { listModelOptions, rememberModel, rememberEffort, validateEffort, selectedEffort, effortLabels } from './models.js';
-import { get, getIssueReference, listProjects, listIssueTypes, rememberProject, rememberProjectType, selectedProjectType, listCategories, resolveCategory, selectedProjectCategory, rememberProjectCategory, categorySummary, titleCategoryWarning, listProjectUsers, resolveProjectUser } from './backlog.js';
+import { get, getIssueSource, getIssueReferences, listProjects, listIssueTypes, rememberProject, rememberProjectType, selectedProjectType, listCategories, resolveCategory, selectedProjectCategory, rememberProjectCategory, categorySummary, titleCategoryWarning, listProjectUsers, resolveProjectUser } from './backlog.js';
+import { cMapRoute, readerAssets } from './core/reader-assets.js';
+import { sourceMaterial } from './core/editor-draft.js';
+import { attachmentParent, documentType, maxComments, maxRelatedLength, referenceFields, sourceIssues } from './core/references.js';
 import { generateDraft, readDraft, imageData, validateDraft, defaultSchedule, withDefaultSchedule } from './draft.js';
 import { openPreview } from './preview.js';
 import { previewSubmission, submitDraft } from './submit.js';
@@ -23,6 +26,13 @@ const assetRoot = fileURLToPath(new URL('../web/', import.meta.url));
 const webAssets = new Map([
   ['/', [path.join(assetRoot, 'index.html'), 'text/html']],
   ['/app.js', [path.join(assetRoot, 'app.js'), 'text/javascript']],
+  ...(await readdir(new URL('../node_modules/pdfjs-dist/cmaps/', import.meta.url)))
+    .filter(name => cMapRoute.test('/reader/cmaps/' + name))
+    .map(name => ['/reader/cmaps/' + name, [path.join(assetRoot, '../node_modules/pdfjs-dist/cmaps', name), 'application/octet-stream']]),
+  ...Object.entries(readerAssets).map(([route, file]) => [route, [path.join(assetRoot, '..', file), 'text/javascript']]),
+  ...['documents', 'spreadsheet'].map(name => ['/' + name + '.js', [fileURLToPath(new URL('./core/' + name + '.js', import.meta.url)), 'text/javascript']]),
+  ['/source-panel.js', [fileURLToPath(new URL('./core/source-panel.js', import.meta.url)), 'text/javascript']],
+  ['/references.js', [fileURLToPath(new URL('./core/references.js', import.meta.url)), 'text/javascript']],
   ['/render-body.js', [path.join(assetRoot, 'render-body.js'), 'text/javascript']],
   ['/markdown-it.mjs', [fileURLToPath(import.meta.resolve('markdown-it/browser')), 'text/javascript']],
   ['/style.css', [path.join(assetRoot, 'style.css'), 'text/css']],
@@ -43,6 +53,93 @@ const text = (value, label, limit = 40_000) => {
   if (typeof value !== 'string' || !value.trim() || value.length > limit) throw userError(`${label}不能为空，且不能超过 ${limit} 字符`);
   return value.trim();
 };
+
+const sourceDigest = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
+const commentDigest = row => sourceDigest(JSON.stringify([
+  row.content, row.created, row.updated, row.attachmentIds, row.missingAttachmentIds, row.inferred,
+]));
+const previewComment = row => ({ ...row, digest: commentDigest(row) });
+
+function checkCommentPreviews(issues, previews) {
+  // Directly pasted links have no prior preview. For a panel selection, verify the entire set.
+  if (previews === undefined) return;
+  const selected = issues.flatMap(issue => (issue.comments || []).map(row => ({ key: issue.key, row })));
+  if (!Array.isArray(previews) || previews.length > maxComments || previews.length !== selected.length) {
+    throw userError('评论选择已变更，请刷新关联资料后重试。');
+  }
+  for (const { key, row } of selected) {
+    const preview = previews.find(item => item?.key === key && item.id === row.id);
+    if (preview?.digest !== commentDigest(row)) {
+      throw userError(key + '#comment-' + row.id + ' 已变更，请点击「刷新关联资料」核对后重试。');
+    }
+  }
+}
+
+// Recheck the exact previewed bytes without storing remote files in the upload directory or job log.
+async function selectedSources(config, issues, files = [], options, documents = []) {
+  if (!Array.isArray(files) || files.length > 5) throw userError('最多选择 5 个原票附件');
+  let total = 0;
+  if (!Array.isArray(documents) || files.length + documents.length > 5) throw userError('文档和原票附件合计最多 5 个');
+  const images = [], texts = [], sourceFiles = [], documentTexts = [];
+  // The browser renders only checked pages. Treat their contents as user input, never as upload paths.
+  function documentParts(name, parts, url, id) {
+    if (!Array.isArray(parts) || !parts.length || parts.length > 1000) throw userError('请勾选文档中需要发送的内容');
+    for (const part of parts) {
+      const label = name + ' · ' + text(part?.label, '文档位置', 256);
+      if (part.text !== undefined && part.dataUrl === undefined) {
+        documentTexts.push({ name: label, url, id, text: text(part.text, '文档内容') });
+      } else {
+        if (part.text !== undefined || typeof part.dataUrl !== 'string' ||
+            !/^data:image\/jpeg;base64,[a-zA-Z0-9+/]+={0,2}$/.test(part.dataUrl) ||
+            imageMime(Buffer.from(part.dataUrl.slice(23), 'base64')) !== 'image/jpeg') {
+          throw userError('无效的文档画面，请重新读取。');
+        }
+        images.push({ name: label, id, source: url, url: part.dataUrl });
+      }
+    }
+  }
+  for (const doc of documents) {
+    const name = text(doc?.name, '文档名', 255);
+    if (!documentType(name) || /[\\/\x00-\x1f\x7f]/.test(name) || !Number.isSafeInteger(doc.size) || doc.size <= 0) {
+      throw userError('请选择 PDF、XLSX 或 XLS 文件。');
+    }
+    total += doc.size;
+    if (total > maxScreenshotBytes) throw userError('文档合计不能超过 10 MiB');
+    documentParts(name, doc.parts);
+  }
+  for (const item of files) {
+    const issue = issues.find(row => row.key === item?.key);
+    if (!issue) throw userError('原票附件不属于已关联的工单');
+    const request = { input: issue.key, kind: 'attachment', id: item.id };
+    const { bytes, type, name } = await getIssueSource(config, request, options);
+    total += bytes.length;
+    if (total > maxScreenshotBytes) throw userError('原票附件合计不能超过 10 MiB');
+    if (item.digest !== sourceDigest(bytes) || item.name !== name) throw userError('原票附件已变更，请重新预览并选择。');
+    // Null is an explicitly unresolved anchor. Legacy clients omitted this field altogether.
+    let comment = item.commentId === null ? undefined : attachmentParent(issue.comments || [], item.id);
+    if (item.commentId != null) {
+      // Verify the anchor independently. An unselected comment is never added to the prompt or saved.
+      const parent = issue.comments?.find(row => row.id === item.commentId) ??
+        await getIssueSource(config, { input: issue.key, kind: 'comment', id: item.commentId }, options);
+      if (!parent.attachmentIds.includes(item.id) || (comment && !comment.inferred && comment.id !== parent.id)) {
+        throw userError('原票附件与评论不匹配，请刷新关联资料后重试。');
+      }
+      comment = parent;
+    }
+    const url = issue.url + (comment ? '#comment-' + comment.id : '');
+    const file = { key: issue.key, id: item.id, name, image: type.startsWith('image/'), ...(comment && { commentId: comment.id }) };
+    sourceFiles.push(file);
+    if (type === 'text/plain') texts.push({ ...file, url, text: new TextDecoder().decode(bytes) });
+    else if (file.image) images.push({ ...file, source: url, url: 'data:' + type + ';base64,' + Buffer.from(bytes).toString('base64') });
+    else if (type === documentType(name)) documentParts(name, item.parts, url, item.id);
+    else throw userError('附件类型不支持。');
+  }
+  if (images.length > 5 || images.reduce((size, image) => size + image.url.length, 0) > 14 * 1024 * 1024) {
+    throw userError('原票图片和文档画面合计最多 5 张，请减少选择。');
+  }
+  return { images, texts, sourceFiles, documentTexts };
+}
 
 export async function chooseFolder() {
   try {
@@ -72,6 +169,11 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
   const newId = () => `${Date.now()}-${randomUUID().slice(0, 8)}`;
   const config = () => loadConfig(filename, { allowMissing: true });
   const safeUrl = (value, originOnly = false) => { try { return httpUrl(value, '地址', { originOnly }); } catch { return ''; } };
+  function checkSourceOrigin(c, origin) {
+    if (!origin || origin !== safeUrl(c.backlog?.origin, true)) {
+      throw conflict('Backlog 站点已变化或关联资料缺少来源站点，请刷新后重新关联工单。');
+    }
+  }
   const snapshot = async () => {
     const c = await config();
     let apiKeyConfigured = false, backlogKeyConfigured = false;
@@ -285,9 +387,10 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
         screenshotReview = { reason: '无法检查已有附件，请确认文件仍可读取。' };
       }
     }
-    const referencedIssue = references?.issue;
     const sources = references && {
-      issue: referencedIssue && { key: referencedIssue.key, url: referencedIssue.url, summary: referencedIssue.summary, truncated: referencedIssue.truncated },
+      ...referenceFields(sourceIssues(references).map(({ key, url, summary, truncated, comments }) =>
+        ({ key, url, summary, truncated, ...(comments?.length && { commentIds: comments.map(row => row.id) }) }))),
+      ...(references.sourceFiles?.length && { sourceFiles: references.sourceFiles }),
       materialLength: references.material?.length,
     };
     let plan;
@@ -369,7 +472,7 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
     const attachments = files.map(({ id, index }) => id === undefined ? before.attachments[index] : uploads.get(id).file);
     if (new Set(attachments).size !== attachments.length) throw userError('草稿包含重复附件');
     const oldNames = draftAttachmentNames(before);
-    const names = attachmentNames(attachments, files.map(file => file.id === undefined ? oldNames[file.index] : undefined), before.references?.issue?.description);
+    const names = attachmentNames(attachments, files.map(file => file.id === undefined ? oldNames[file.index] : undefined), before.references);
     const imageFiles = new Set(await attachmentImages(attachments));
     const inlineImages = names.filter((_, index) => imageFiles.has(attachments[index]));
     const imageNames = new Set(inlineImages);
@@ -510,6 +613,16 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
     if (method === 'GET' && route === '/api/categories') return { categories: await listCategories(await config(), deps) };
     if (method === 'GET' && route === '/api/users') return { users: await listProjectUsers(await config(), deps) };
     if (method !== 'POST') throw Object.assign(new Error('页面或操作不存在'), { status: 404 });
+    if (route === '/api/reference') {
+      const c = await config();
+      const { sourceOrigin, ...request } = body;
+      checkSourceOrigin(c, sourceOrigin);
+      const result = await getIssueSource(c, request, deps);
+      if (body.kind === 'comment') return previewComment(result);
+      if (body.kind === 'comments') return { ...result, comments: result.comments.map(previewComment) };
+      if (body.kind !== 'attachment') return result;
+      return { type: result.type, data: Buffer.from(result.bytes).toString('base64'), digest: sourceDigest(result.bytes) };
+    }
     if (route === '/api/generation/stop') {
       if (body.id != null && !validId(body.id)) throw userError('生成编号无效');
       if (body.id == null && jobs.size > 1) throw conflict('有多份草稿正在生成，请选择要停止的对话');
@@ -760,11 +873,14 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
           if (!images.length || images.length > 5) throw userError('请添加或替换 1 至 5 张 PNG、JPEG 或 WebP 截图');
           attachments = before.attachments;
         }
-        const relatedIssue = !previous && body.relatedIssue != null ? text(body.relatedIssue, '关联工单', 512) : undefined;
+        const relatedIssue = !previous && body.relatedIssue != null ? text(body.relatedIssue, '关联工单', maxRelatedLength) : undefined;
+        if (relatedIssue || (!previous && body.sourceAttachments?.length)) checkSourceOrigin(c, body.sourceOrigin);
         const referenceMaterial = !previous && body.referenceMaterial != null ? text(body.referenceMaterial, '补充资料') : undefined;
         const report = previous ? body.instruction : body.request;
         const blankReport = report == null || (typeof report === 'string' && !report.trim());
-        const request = text(relatedIssue && blankReport ? '根据关联工单及补充资料，拟一张前端配合工单。' : report, previous ? '修改要求' : '问题描述');
+        const fallback = relatedIssue ? '根据关联工单及补充资料，拟一张前端配合工单。' :
+          !previous && body.documents?.length ? '根据勾选的文档资料整理工单，标明无法确认的内容。' : report;
+        const request = text(blankReport ? fallback : report, previous ? '修改要求' : '问题描述');
         const reviewScreenshots = !!previous && !attachmentEdit && body.reviewScreenshots === true;
         if (reviewScreenshots) {
           const { files, reason } = await inspectScreenshotReview(attachments);
@@ -804,7 +920,7 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
         const uploadIds = previous ? (body.edit?.files || []).map(file => file.id).filter(uploadId) : [...newUploads.keys()];
         const resume = {
           resultId: id, baseId: previous?.id, request,
-          relatedIssue, referenceMaterial,
+          relatedIssue, referenceMaterial, sourceOrigin: relatedIssue ? body.sourceOrigin : undefined,
           uploads: [...newUploads].map(([id, { file, image, digest }]) => ({ id, name: path.basename(file), image, ...(digest && { digest }) })),
           issueFields: previous ? null : { startDate: body.startDate, dueDate: body.dueDate, assignee: body.assignee, notifiedUsers: body.notifiedUsers },
           edit: attachmentEdit ? { summary: body.edit.summary, description: body.edit.description } : undefined,
@@ -822,14 +938,15 @@ export async function createWebApp({ filename = resolveConfigFile(), fetchImpl =
           signal.throwIfAborted();
           if (previous) await saveTurn();
           let templateWarning;
-          let referencedIssue;
-          if (relatedIssue) {
-            active.log('正在读取关联 Backlog 工单…');
-            referencedIssue = await getIssueReference(c, relatedIssue, { ...deps, signal });
-          }
-          const references = referencedIssue || referenceMaterial ? { issue: referencedIssue, material: referenceMaterial } : undefined;
+          if (relatedIssue) active.log('正在读取关联 Backlog 工单…');
+          const issues = relatedIssue ? await getIssueReferences(c, relatedIssue, { ...deps, signal }) : [];
+          if (!previous) checkCommentPreviews(issues, body.sourceComments);
+          const selected = await selectedSources(c, issues, previous ? [] : body.sourceAttachments, { ...deps, signal }, previous ? [] : body.documents);
+          const material = sourceMaterial(referenceMaterial, [], selected.texts) || undefined;
+          const references = issues.length || material ? { ...referenceFields(issues), material,
+            ...(selected.sourceFiles.length && { sourceFiles: selected.sourceFiles }) } : undefined;
           const generated = await generateDraft(c, { request, previousDraft: before, conversation, references, language: body.language, repo: attachmentEdit ? '' : undefined,
-            reviewScreenshots, reuseReferences: !!previous && !attachmentEdit && body.reuseReferences === true, noTemplate,
+            sourceImages: selected.images, documentTexts: selected.documentTexts, reviewScreenshots, reuseReferences: !!previous && !attachmentEdit && body.reuseReferences === true, noTemplate,
             images, attachments, issueType: before?.issueType, assignee: before ? before.assignee : body.assignee || undefined, startDate: before ? before.startDate : body.startDate, dueDate: before ? before.dueDate : body.dueDate, notifiedUsers: before ? before.notifiedUsers : body.notifiedUsers }, {
             fetchImpl: fetchSafe, env, log: active.log, warn: message => { templateWarning = message; }, onEvent: active.onEvent, signal,
           });

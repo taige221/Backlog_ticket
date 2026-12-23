@@ -43,12 +43,16 @@
             <div id="composer-mode" class="composer-mode">描述一个需要处理的问题</div>
             <label class="sr-only" for="request">问题描述或修改要求</label><textarea id="request" placeholder="例如：手机上查看书类配付详情时，按钮被挤到了画面外…" rows="3"></textarea>
             <details id="reference-form" class="reference-form">
-              <summary>关联工单与资料 <span id="reference-caption"></span></summary>
-              <label for="related-issue">Backlog 工单编号或链接</label>
-              <input id="related-issue" type="text" placeholder="例如 PROJ-123" maxlength="512" spellcheck="false">
+              <summary>关联工单与资料 · PDF / Excel <span id="reference-caption"></span></summary>
+              <label for="related-issue">关联工单（最多 5 张）</label>
+              <textarea id="related-issue" rows="2" placeholder="粘贴工单编号、详情链接或指定评论链接，每行一条" spellcheck="false"></textarea>
+              <div id="related-keys" class="upload-list" aria-live="polite"></div>
+              <button id="read-sources" class="small-button" type="button" data-mutation>读取工单、评论与附件</button>
+              <div id="source-panel" class="source-panel" aria-live="polite"></div>
+              <div id="documents" class="documents"></div>
               <label for="reference-material">补充资料（可选）</label>
               <textarea id="reference-material" placeholder="粘贴接口文档、MR 改动说明或差异片段" rows="2" maxlength="40000"></textarea>
-              <p class="field-hint">只填工单编号即可生成前端配合草稿。关联票正文和补充资料会发送至所选模型。</p>
+              <p class="field-hint">模型将收到关联票正文、指定或勾选的评论、勾选的原票附件和补充资料。原票附件不会上传到新工单。</p>
             </details>
             <div id="upload-list" class="upload-list"></div>
             <p id="screenshot-review-hint" class="composer-mode" hidden></p>

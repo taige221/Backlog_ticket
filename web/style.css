@@ -71,3 +71,32 @@
 .body-view { color: var(--teal); font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
 .ticket-markup.ticket-source { white-space: pre-wrap; font: 12px/1.8 var(--mono); }
 #confirm-body { margin: .65em 0 1em; }
+
+.source-panel .source-main { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.source-panel .source-item { border-top: 1px solid #cedfd5; padding: 8px 0; margin-top: 6px }
+.source-panel .source-item small { display: block; font-size: 12px }
+.source-panel .source-item img { display: block; max-width: 100%; max-height: 280px; margin: 6px auto }
+.source-panel .source-item a { font-size: 12px; color: var(--teal) }
+.source-panel .subtle { font-size: 12px; cursor: pointer; white-space: normal; text-align: left; color: var(--teal); border: none; background: transparent; padding: 4px 2px }
+.source-panel details > button { display: block }
+.source-panel details[open] + .source-toggle { display: none }
+.source-panel h4 { margin: 12px 0 4px; font-size: 13px }
+.source-panel > div { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0; padding: 8px; background: #edf4ef; border-radius: 6px }
+.source-panel details { font-size: 13px }
+.source-panel .source-item input[type=checkbox] { width: 14px; height: 14px; accent-color: var(--teal) }
+.source-panel .source-item .check { display: flex; gap: 6px; align-items: center; cursor: pointer }
+.source-panel p { max-height: 140px; margin: 4px 0; white-space: pre-wrap; overflow: auto; font-size: 13px }
+#source-panel { max-height: 35vh; overflow: auto }
+
+.documents { font-size: 12px; margin-top: 10px; overflow-wrap: anywhere }
+.documents > small, .doc-preview > small { display: block; color: #536760; margin: 3px 0 }
+.documents .subtle { color: #15584a; background: transparent; border: 0; cursor: pointer; padding: 5px 7px; font-weight: 600 }
+.documents > .subtle { padding-left: 0 }
+.documents > div > div { border: 1px solid #cedfd5; border-radius: 6px; padding: 8px; margin: 6px 0 }
+.doc-preview { margin-top: 6px; font-size: 12px; min-width: 0 }
+.doc-preview select { width: 100%; min-width: 0; max-width: 100%; font-size: 12px; border: 1px solid #cedfd5; border-radius: 5px; padding: 6px; background: white }
+.doc-preview pre { white-space: pre-wrap; background: #fff; color: #243832; padding: 8px; max-height: 150px; overflow: auto; overflow-wrap: anywhere; margin: 4px 0; font: 12px/1.6 monospace }
+.doc-preview img { display: block; max-width: 100%; max-height: 260px; margin: 8px auto; object-fit: contain }
+.doc-preview > div label { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; padding: 4px 0; margin: 0; color: #15584a }
+.doc-preview input[type=checkbox] { width: 15px; height: 15px; accent-color: #15584a; flex-shrink: 0 }
+.reference-form[open] { max-height: 42vh; overflow-y: auto }

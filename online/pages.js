@@ -1,0 +1,32 @@
+import { checkRequest, cookie, deny, sessionCookie, stateCookie } from './http.js';
+
+export default {
+  async fetch(req, env) {
+    const rejection = checkRequest(req, env.PUBLIC_ORIGIN);
+    if (rejection) return rejection;
+    try {
+      // Never forward general cookies, Authorization or client-supplied identity headers.
+      const headers = new Headers();
+      const values = [stateCookie, sessionCookie].flatMap(name => {
+        const value = cookie(req, name);
+        return value ? [name + '=' + value] : [];
+      });
+      if (values.length) headers.set('Cookie', values.join('; '));
+      const partition = req.headers.get('X-Ticket-Partition');
+      if (partition && /^[\w-]{43}$/.test(partition)) headers.set('X-Ticket-Partition', partition);
+      if (req.method === 'POST') {
+        headers.set('Origin', req.headers.get('Origin'));
+        if (req.headers.get('X-Ticket-Logout') === '1') headers.set('X-Ticket-Logout', '1');
+        else {
+          headers.set('X-Ticket-Action', 'draft');
+          headers.set('Content-Type', 'application/json');
+          // Older deployments ignore the editor capability and perform their usual formatting.
+          if (req.headers.get('X-Ticket-Editor') === '1') headers.set('X-Ticket-Editor', '1');
+        }
+      }
+      return await env.ENGINE.fetch(req.url, { method: req.method, headers, redirect: 'manual', body: req.method === 'POST' ? req.body : undefined });
+    } catch {
+      return deny(503);
+    }
+  },
+};

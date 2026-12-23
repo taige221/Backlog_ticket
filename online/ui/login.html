@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>登录 · Ticket 起票工作台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/login.css">
+</head>
+<body>
+  <main>
+    <header><span aria-hidden="true">t.</span>Ticket</header>
+    <h1>登录起票工作台</h1>
+    <p>登录后，只会显示工作台已启用且你已加入的 Backlog 项目。</p>
+    <p role="status">{{message}}</p>
+    {{action}}
+    <footer>
+      <svg viewBox="0 0 20 20" aria-hidden="true">
+        <rect x="4" y="8" width="12" height="10" rx="2"/>
+        <path d="M6.5 8V6a3.5 3.5 0 0 1 7 0v2M10 12v2"/>
+      </svg>
+      无需提供个人 API Key
+    </footer>
+  </main>
+</body>
+</html>

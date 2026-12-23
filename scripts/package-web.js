@@ -5,6 +5,7 @@ import { promisify, parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readerAssets } from '../src/core/reader-assets.js';
 import { chromium } from 'playwright';
 
 const exec = promisify(execFile), root = fileURLToPath(new URL('../', import.meta.url));
@@ -31,6 +32,10 @@ for (const directory of ['src', 'bin', 'web', 'licenses']) await cp(path.join(ro
 await cp(path.join(root, 'package.json'), path.join(output, 'package.json'));
 // markdown-it/browser is a self-contained bundle, including its runtime dependencies.
 for (const dependency of ['playwright', 'playwright-core', 'markdown-it']) await cp(path.join(root, 'node_modules', dependency), path.join(output, 'node_modules', dependency), { recursive: true });
+for (const file of [...Object.values(readerAssets).filter(file => file.startsWith('node_modules/')),
+  'node_modules/pdfjs-dist/cmaps', 'node_modules/pdfjs-dist/LICENSE', 'node_modules/@e965/xlsx/dist/LICENSE', 'node_modules/fflate/LICENSE']) {
+  await cp(path.join(root, file), path.join(output, file), { recursive: true });
+}
 await cp(process.execPath, path.join(output, 'runtime', process.platform === 'win32' ? 'node.exe' : 'node'));
 await cp(rg, path.join(output, 'runtime', process.platform === 'win32' ? 'rg.exe' : 'rg'));
 await cp(nodeLicense, path.join(output, 'licenses', 'Node-LICENSE'));

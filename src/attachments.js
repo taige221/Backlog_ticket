@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, open, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { imageTagNames, linkReferenceImages, mapIssueImageTags, sourceImageLinks } from './core/image-tags.js';
+export { imageTagNames };
 import { bodyHeadings, codeLayout } from './templates.js';
 
 export const maxScreenshotCount = 5;
@@ -35,14 +37,18 @@ export async function attachmentImages(attachments, { includeGif = true, include
   return images;
 }
 
+function sourceImageNames(references) {
+  return typeof references === 'string' ? imageTagNames(references) : new Set(sourceImageLinks(references).keys());
+}
+
 // Preserve explicit names from saved revisions and reserve every original basename
 // before assigning suffixes, so an existing "image-2.png" keeps its reference.
-export function attachmentNames(files, preferred, sourceDescription) {
+export function attachmentNames(files, preferred, references) {
   const names = files.map((file, index) => preferred?.[index] ?? path.basename(file));
   const key = name => name.trim().normalize('NFC').toLowerCase();
   const reserved = new Set(names.map(key));
   if (reserved.size === names.length) return names;
-  for (const name of imageTagNames(sourceDescription || '')) reserved.add(key(name));
+  for (const name of sourceImageNames(references)) reserved.add(key(name));
   const used = new Set();
   return names.map(name => {
     let candidate = name;
@@ -63,7 +69,7 @@ export function attachmentNames(files, preferred, sourceDescription) {
 }
 
 export function draftAttachmentNames(draft) {
-  return attachmentNames(draft.attachments, draft.attachmentNames, draft.references?.issue?.description);
+  return attachmentNames(draft.attachments, draft.attachmentNames, draft.references);
 }
 
 export async function attachmentDigest(file) {
@@ -140,23 +146,6 @@ export function imageReference(file, rule) {
   return rule === 'markdown' ? `![image][${name}]` : `#image(${name})`;
 }
 
-function mapIssueImageTags(description, replace) {
-  const lines = description.split(/\r?\n/);
-  const markdown = codeLayout(lines, 'markdown').code;
-  const backlog = codeLayout(lines, 'backlog').code;
-  return lines.map((line, index) => {
-    if (markdown.has(index) || backlog.has(index)) return line;
-    return line.replace(/(`+)(.*?)\1|!\[[^\]]*\]\[([^\]]+)\]|#image\(([^)]+)\)/g,
-      (tag, ticks, _literal, markdownName, backlogName, offset) => ticks ? tag : replace(tag, markdownName ?? backlogName, index, offset));
-  }).join(description.includes('\r\n') ? '\r\n' : '\n');
-}
-
-export function imageTagNames(description) {
-  const names = new Set();
-  mapIssueImageTags(description, (tag, name) => { names.add(name); return tag; });
-  return names;
-}
-
 export function localImageFormat(draft, fallback = 'markdown') {
   if (draft.textFormattingRule) return draft.textFormattingRule;
   const formats = new Set();
@@ -186,7 +175,7 @@ export async function legacyImageReferences(draft, choices = [], knownImages) {
   const lines = draft.description.split(/\r?\n/);
   const headings = bodyHeadings(draft.description, draft.textFormattingRule);
   const key = name => name.trim().normalize('NFC').toLowerCase();
-  const sourceNames = imageTagNames(draft.references?.issue?.description || '');
+  const sourceNames = sourceImageNames(draft.references);
   const description = mapIssueImageTags(draft.description, (tag, name, line, offset) => {
     let matches = candidates.filter(file => file.original === name);
     if (!matches.length && sourceNames.has(name)) return tag;
@@ -219,17 +208,7 @@ export function linkSourceIssueImages(description, url, shouldLink = () => true)
 }
 
 export function draftDescriptionForBacklog(draft, images, rule) {
-  const issue = draft.references?.issue;
-  let description = draft.description;
-  if (issue) {
-    const attachedNames = new Set(images.map(file => path.basename(file)));
-    const missingNames = new Set();
-    mapIssueImageTags(issue.description, (tag, name) => {
-      if (path.win32.basename(name) === name && !attachedNames.has(name)) missingNames.add(name);
-      return tag;
-    });
-    if (missingNames.size) description = linkSourceIssueImages(description, issue.url, name => missingNames.has(name));
-  }
+  const description = linkReferenceImages(draft.description, draft.references, images.map(file => path.basename(file)));
   return inlineImageDescription(description, images, rule);
 }
 

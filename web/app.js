@@ -1,4 +1,7 @@
 import MarkdownIt from './markdown-it.mjs';
+import { parseIssueTargets, sourceIssues, targetLines } from './references.js';
+import { checkSelection, localDocuments } from './documents.js';
+import { sourcePanel } from './source-panel.js';
 import { createBodyRenderer } from './render-body.js';
 
 const renderBody = createBodyRenderer(MarkdownIt);
@@ -82,17 +85,95 @@ function activeGeneration() {
   return task?.running ? task : null;
 }
 
-function updateReferenceCaption() {
-  const hasIssue = !!$('related-issue').value.trim();
-  const hasMaterial = !!$('reference-material').value.trim();
-  $('reference-caption').textContent = hasIssue || hasMaterial ? '· 已填写' : '';
+let loadedIssues = [];
+let sourceOrigin;
+const sourceScope = () => ({ origin: sourceOrigin });
+async function readSource(input, extra) {
+  const origin = sourceOrigin;
+  const result = await api('reference', { input, sourceOrigin: origin, ...extra });
+  if (origin !== sourceOrigin) throw new Error('Backlog 站点已切换，请重新关联工单。');
+  if (extra?.kind !== 'attachment') return result;
+  const blob = new Blob([Uint8Array.from(atob(result.data), char => char.charCodeAt(0))], { type: result.type });
+  blob.digest = result.digest;
+  return blob;
 }
 
-function setReferenceInputs({ relatedIssue = '', referenceMaterial = '' } = {}) {
+function updateSources(issues, focus) {
+  loadedIssues = issues;
+  $('related-issue').value = targetLines(issues.map(({ key, comments }) =>
+    ({ key, commentIds: comments.map(row => row.id) })));
+  sourcePanelView.draw(issues, focus);
+  updateReferenceCaption();
+}
+
+function selectionChanged() {
+  checkSelection([...sourcePanelView.selected(), ...documents.selected()]);
+  updateReferenceCaption();
+}
+const documents = localDocuments($('documents'), { run, changed: selectionChanged, vision: true });
+const sourcePanelView = sourcePanel($('source-panel'), {
+  scope: sourceScope, run, read: readSource, update: updateSources, vision: true, changed: selectionChanged,
+  add: link => sourcePanelView.load(parseIssueTargets(link, sourceScope()), undefined, link.split('#')[0]),
+});
+
+function resetSources() {
+  loadedIssues = [];
+  sourcePanelView.clear();
+  sourcePanelView.draw([]);
+}
+
+$('read-sources').addEventListener('click', () => run(async () => {
+  const targets = parseIssueTargets($('related-issue').value, sourceScope());
+  await sourcePanelView.load(targets.map(target => ({ ...target, refresh: true })), undefined, targets[0].key);
+}));
+
+function updateReferenceCaption() {
+  const input = $('related-issue');
+  const list = $('related-keys');
+  list.replaceChildren();
+  const docCount = documents.selected().length;
+  $('reference-caption').textContent = docCount ? '· 已选 ' + docCount + ' 份文档' : $('reference-material').value.trim() ? '· 已填写' : '';
+  if (!input.value.trim()) return;
+  let targets;
+  try {
+    targets = parseIssueTargets(input.value, sourceScope());
+  } catch (error) {
+    $('reference-caption').textContent = '· 请核对编号或链接';
+    list.append(el('span', error.message, 'field-hint'));
+    return;
+  }
+  const count = targets.reduce((sum, item) => sum + item.commentIds.length, 0);
+  const files = sourcePanelView.selected().length;
+  $('reference-caption').textContent = '· ' + targets.length + ' 张工单' + (count ? ' · ' + count + ' 条评论' : '') +
+    (files ? ' · ' + files + ' 个原票附件' : '') + (docCount ? ' · ' + docCount + ' 份文档' : '');
+  for (const { key } of targets) {
+    const chip = el('span', '', 'upload-chip');
+    const remove = el('button', '×');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', '移除 ' + key);
+    remove.addEventListener('click', () => {
+      if (input.disabled) return;
+      if (loadedIssues.length) return updateSources(loadedIssues.filter(item => item.key !== key));
+      input.value = targetLines(targets.filter(item => item.key !== key));
+      updateReferenceCaption();
+    });
+    chip.append(el('span', key), remove);
+    list.append(chip);
+  }
+}
+
+function setReferenceInputs({ relatedIssue = '', referenceMaterial = '', sourceOrigin: previousOrigin, sourceSelection, documentSelection } = {}) {
+  documents.clear();
+  resetSources();
+  if (previousOrigin !== sourceOrigin) relatedIssue = '';
   $('related-issue').value = relatedIssue;
   $('reference-material').value = referenceMaterial;
-  $('reference-form').open = !!(relatedIssue || referenceMaterial);
-  updateReferenceCaption();
+  documentSelection?.restore();
+  $('reference-form').open = !!(relatedIssue || referenceMaterial || documentSelection);
+  if (relatedIssue && sourceSelection) {
+    sourcePanelView.restore(sourceSelection.files);
+    updateSources(sourceSelection.issues, sourceSelection.files[0]?.key || sourceSelection.issues[0]?.key);
+  } else updateReferenceCaption();
 }
 
 function updateControls() {
@@ -110,6 +191,9 @@ function updateControls() {
   $('stop-generation').textContent = task?.stopping ? '正在停止…' : '停止生成';
   $('request').disabled = busy || stopped || !token || locked() || editing || !!task;
   $('reference-form').hidden = !!current;
+  $('documents').inert = $('request').disabled;
+  $('source-panel').inert = busy || stopped || !!task;
+  $('read-sources').disabled = busy || stopped || !!task || !token;
   $('related-issue').disabled = $('reference-material').disabled = $('request').disabled;
   $('reuse-references').hidden = !current?.sources || locked() || !!task;
   $('files').disabled = busy || stopped || !token || !!current || !!task;
@@ -168,6 +252,21 @@ function renderProviderFields() {
 }
 
 function renderConfig() {
+  if (sourceOrigin !== config.backlogOrigin) {
+    sourceOrigin = config.backlogOrigin;
+    for (const task of generationTasks.values()) {
+      if (task.sourceOrigin === sourceOrigin) continue;
+      task.sourceSelection?.release();
+      task.documentSelection?.release();
+      delete task.documentSelection;
+      delete task.sourceSelection;
+      task.relatedIssue = '';
+    }
+    $('related-issue').value = '';
+    documents.clear();
+    resetSources();
+    updateReferenceCaption();
+  }
   $('project-picker').replaceChildren(document.createTextNode(config.project || '选择项目'), el('span', '⌄'));
   $('type-picker').replaceChildren(document.createTextNode(config.issueType || '工单类型'), el('span', '⌄'));
   $('model-name').textContent = config.model || '配置模型';
@@ -334,8 +433,7 @@ function renderDraft() {
   const sources = current.sources, sourceList = $('source-list');
   $('draft-sources').hidden = !sources;
   sourceList.replaceChildren();
-  if (sources?.issue) {
-    const { key, url, summary, truncated } = sources.issue;
+  for (const { key, url, summary, truncated, commentIds } of sourceIssues(sources)) {
     const label = `${key} · ${summary}${truncated ? '（正文节选）' : ''}`;
     const item = el('li');
     const href = safeIssueUrl(url);
@@ -343,10 +441,26 @@ function renderDraft() {
       const link = el('a', label);
       link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer';
       item.append(link);
+      for (const id of commentIds || []) {
+        const comment = el('a', ' · #comment-' + id);
+        comment.href = href + '#comment-' + id;
+        comment.target = '_blank';
+        comment.rel = 'noopener noreferrer';
+        item.append(comment);
+      }
+      for (const file of sources.sourceFiles || []) {
+        if (file.key !== key) continue;
+        const anchor = file.commentId ? '#comment-' + file.commentId : '';
+        const link = el('a', ' · ' + file.name + '（ID ' + file.id + '）' + anchor);
+        link.href = href + anchor;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        item.append(link);
+      }
     } else item.textContent = label;
     sourceList.append(item);
   }
-  if (sources?.materialLength) sourceList.append(el('li', `粘贴的补充资料 · ${sources.materialLength.toLocaleString('zh-CN')} 字符`));
+  if (sources?.materialLength) sourceList.append(el('li', `补充资料 · ${sources.materialLength.toLocaleString('zh-CN')} 字符`));
   $('document-files').textContent = current.attachments?.length ? `附件 · ${current.attachments.length} 个\n${current.attachments.map(file => file.name).join('\n')}` : '';
   const issue = current.submission;
   const href = safeIssueUrl(issue?.url);
@@ -710,13 +824,14 @@ $('composer').addEventListener('submit', event => {
   event.preventDefault();
   if (locked() || editing) return;
   const request = $('request').value.trim();
-  if (!request && (current || !$('related-issue').value.trim())) { $('request').focus(); return; }
+  if (!request && (current || (!$('related-issue').value.trim() && !documents.selected().length))) { $('request').focus(); return; }
   if (!config.apiKeyConfigured) { notify('先配置模型 API，即可开始整理草稿。'); $('settings').showModal(); return; }
   void generate(request, {
     reviewScreenshots: event.submitter === $('review-screenshots'),
     reuseReferences: event.submitter === $('reuse-references'),
   });
 });
+$('related-issue').addEventListener('input', resetSources);
 for (const id of ['related-issue', 'reference-material']) $(id).addEventListener('input', updateReferenceCaption);
 
 function restoreGenerationEdit(task) {
@@ -754,6 +869,8 @@ async function openGeneration(task) {
     $('chat-log').replaceChildren(...task.messages);
     workspaceView(task.running || !task.draft ? 'chat' : 'document');
     if (!task.running) {
+      task.sourceSelection?.release();
+      task.documentSelection?.release();
       generationTasks.delete(task.rootId);
       if (task.error) { restoreGenerationEdit(task); notify(task.error, true); }
       else if (task.warning) notify(task.warning, true);
@@ -770,7 +887,7 @@ async function openGeneration(task) {
 function prepareGeneration(task, transcript = []) {
   const label = task.revising ? '正在更新草稿…' : '正在整理草稿…';
   const fileNames = task.uploads.map(file => file.name);
-  const report = (task.request || '根据关联工单生成前端配合草稿') + (fileNames.length ? `\n\n附件：${fileNames.join('、')}` : '');
+  const report = (task.request || (task.documentSelection && !task.relatedIssue ? '根据勾选的文档资料整理工单' : '根据关联工单生成前端配合草稿')) + (fileNames.length ? `\n\n附件：${fileNames.join('、')}` : '');
   task.pending = messageNode('assistant', label, true);
   task.progressText = task.pending.querySelector('.message-text');
   task.details = activityPanel();
@@ -797,12 +914,17 @@ function finishGeneration(task, { draft, activity, warning, error }) {
     task.error = error;
     task.progressText.textContent = error;
   }
-  if (!task.error || selected) generationTasks.delete(task.rootId);
+  if (!task.error || selected) {
+    task.sourceSelection?.release();
+    task.documentSelection?.release();
+    generationTasks.delete(task.rootId);
+  }
   if (selected) {
     current = task.draft;
     uploads = task.uploads;
     $('request').value = task.revising && !current ? '' : task.input;
-    setReferenceInputs(draft ? undefined : task);
+    // On failure the current panel still owns the previewed bytes and comment snapshots.
+    if (draft) setReferenceInputs();
     if (task.error) { restoreGenerationEdit(task); notify(task.error, true); }
     else {
       if (task.edit) workspaceView('document');
@@ -865,9 +987,22 @@ async function generate(request, { language = current?.language || config.langua
   const input = $('request').value;
   const relatedIssue = revising ? undefined : $('related-issue').value.trim() || undefined;
   const referenceMaterial = revising ? undefined : $('reference-material').value.trim() || undefined;
-  const task = { id, rootId, request, input, relatedIssue, referenceMaterial, draft: current, uploads, issueFields, edit, editFiles, revising, running: true };
+  const task = { id, rootId, request, input, relatedIssue, sourceOrigin, referenceMaterial, draft: current, uploads, issueFields, edit, editFiles, revising, running: true };
   const body = revising ? { id: current.id, instruction: request, language, edit, reviewScreenshots, reuseReferences, generationId: id }
-    : { request, relatedIssue, referenceMaterial, uploadIds: uploads.map(file => file.id), ...pickedFields(), language, conversationId: rootId, generationId: id };
+    : { request, relatedIssue, sourceOrigin: relatedIssue ? sourceOrigin : undefined, referenceMaterial, uploadIds: uploads.map(file => file.id), ...pickedFields(), language, conversationId: rootId, generationId: id };
+  if (!revising) {
+    body.documents = documents.selected();
+    try { checkSelection([...sourcePanelView.selected(), ...body.documents]); }
+    catch (error) { notify(error.message, true); return; }
+    task.documentSelection = documents.snapshot();
+  }
+  if (!revising && loadedIssues.length) {
+    task.sourceSelection = sourcePanelView.snapshot();
+    body.sourceAttachments = task.sourceSelection.files.map(({ key, id, name, commentId, blob, parts }) =>
+      ({ key, id, name, commentId: commentId ?? null, digest: blob.digest, parts }));
+    body.sourceComments = loadedIssues.flatMap(({ key, comments }) =>
+      comments.map(({ id, digest }) => ({ key, id, digest })));
+  }
   generationTasks.set(rootId, task);
   if (edit) { editing = false; editFiles = []; workspaceView('chat'); }
   $('welcome')?.remove();
@@ -1311,10 +1446,15 @@ $('api-form').addEventListener('submit', event => {
 $('backlog-form').addEventListener('submit', event => {
   event.preventDefault();
   run(async () => {
+    const wasLinked = !!$('related-issue').value.trim();
+    const origin = sourceOrigin;
     const result = await api('config/backlog', { origin: $('backlog-origin').value.trim(), key: $('backlog-key').value.trim() });
     $('backlog-key').value = ''; config = result.config;
     if (!current && issueFields) issueFields = { ...issueFields, assignee: '', notifiedUsers: [] };
-    await refresh(); notify('Backlog 配置已保存。请选择项目和工单类型。');
+    await refresh();
+    notify(wasLinked && origin !== sourceOrigin
+      ? 'Backlog 站点已切换，已清除原站点的关联工单、评论和附件。'
+      : 'Backlog 配置已保存。请选择项目和工单类型。');
     $('settings').close(); setTimeout(() => openPicker('project'), 0);
   }, true);
 });

@@ -1,0 +1,18 @@
+{
+  "name": "ticket-online",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test checks/*.check.mjs",
+    "test:browser": "node checks/browser.mjs",
+    "build": "node build.mjs",
+    "deploy": "node deploy.mjs"
+  },
+  "dependencies": { "jose": "6.2.3" },
+  "devDependencies": {
+    "esbuild": "0.28.1",
+    "miniflare": "5.20260926.1-alpha",
+    "wrangler": "4.144.0"
+  }
+}

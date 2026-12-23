@@ -1,8 +1,18 @@
 import { readFile } from 'node:fs/promises';
 import { backlogConnection, httpUrl, projectKey, replacePrivateJson, migrateProjectRepo } from './config.js';
-import { cleanSummary } from './templates.js';
+import { parseIssueTargets } from './core/references.js';
+import { attachmentList, readSource, validateSourceRequest } from './core/backlog-sources.js';
+import { validCategoryName } from './core/fields.js';
 
-export async function get(config, pathname, { fetchImpl = fetch, env = process.env, signal } = {}) {
+export { validCategoryName, categorySummary } from './core/fields.js';
+
+export async function get(config, pathname, options) {
+  const response = await getResponse(config, pathname, options);
+  try { return await response.json(); }
+  catch { throw new Error('Backlog 未返回有效 JSON，请核对站点地址'); }
+}
+
+async function getResponse(config, pathname, { fetchImpl = fetch, env = process.env, signal } = {}) {
   const { origin, apiKey } = backlogConnection(config, env);
   const url = new URL(`${origin}/api/v2/${pathname}`);
   url.searchParams.set('apiKey', apiKey);
@@ -17,27 +27,51 @@ export async function get(config, pathname, { fetchImpl = fetch, env = process.e
     throw new Error('Backlog 连接失败，请检查网络、代理与 /backlog 中的站点地址');
   }
   if (!response.ok) throw new Error(`Backlog 读取失败（HTTP ${response.status}），请检查授权与项目`);
-  try { return await response.json(); }
-  catch { throw new Error('Backlog 未返回有效 JSON，请核对站点地址'); }
+  return response;
 }
 
 export async function getIssueReference(config, value, options) {
   const origin = httpUrl(config.backlog?.origin, 'Backlog 地址', { originOnly: true });
-  let key = value;
-  if (/^https?:\/\//i.test(value)) {
-    const url = new URL(httpUrl(value, '关联工单链接'));
-    if (url.origin !== origin || !/^\/view\/[^/]+$/.test(url.pathname)) throw new Error('请使用已配置的 Backlog 站点的工单详情链接');
-    key = url.pathname.slice('/view/'.length);
-  }
-  key = key.toUpperCase();
-  if (!/^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/.test(key)) throw new Error('请输入有效的关联工单编号，例如 PROJ-123');
+  const targets = parseIssueTargets(value, { origin });
+  if (targets.length !== 1) throw new Error('请指定一张关联工单。');
+  return readIssueReference(config, origin, targets[0], options);
+}
 
+export async function getIssueReferences(config, value, options) {
+  const origin = httpUrl(config.backlog?.origin, 'Backlog 地址', { originOnly: true });
+  const targets = parseIssueTargets(value, { origin });
+  return Promise.all(targets.map(async target => {
+    const { key } = target;
+    try { return await readIssueReference(config, origin, target, options); }
+    catch (error) {
+      if (options?.signal?.aborted) throw error;
+      throw new Error(key + ' 读取失败。' + error.message, { cause: error });
+    }
+  }));
+}
+
+export async function getIssueSource(config, request, options) {
+  validateSourceRequest(request);
+  const origin = httpUrl(config.backlog?.origin, 'Backlog 地址', { originOnly: true });
+  const targets = parseIssueTargets(request.input, { origin });
+  if (targets.length !== 1 || targets[0].key !== request.input) throw new Error('请指定一个工单编号。');
+  return readIssueReference(config, origin, targets[0], options, request);
+}
+
+async function readIssueReference(config, origin, { key, commentIds }, options, request) {
   const issue = await get(config, `issues/${key}`, options);
   if (issue?.issueKey !== key || typeof issue.summary !== 'string' || !issue.summary.trim() || typeof issue.description !== 'string') {
     throw new Error('Backlog 返回的关联工单内容无效或与编号不符');
   }
+  const source = query => readSource(issue, query,
+    path => get(config, path, options), path => getResponse(config, path, options));
+  if (request?.kind && request.kind !== 'issue') return source(request);
+  const comments = [];
+  for (const id of commentIds) comments.push(await source({ input: key, kind: 'comment', id }));
   const { summary, description } = issue;
   return { key, url: `${origin}/view/${key}`, summary, description: description.slice(0, 40_000),
+    ...(request && { attachments: attachmentList(issue) }),
+    ...(comments.length && { comments }),
     ...(description.length > 40_000 && { truncated: true }),
     ...(typeof issue.status?.name === 'string' && { status: issue.status.name }),
     ...(typeof issue.updated === 'string' && { updated: issue.updated }) };
@@ -93,10 +127,6 @@ export async function rememberProjectType(filename, backlog, name) {
   await replacePrivateJson(filename, { ...saved, backlog: withProjectType(saved.backlog, name, backlog.project) }, original);
 }
 
-export function validCategoryName(name) {
-  return typeof name === 'string' && !!name.trim() && name === name.trim() && !/[\x00-\x1f\x7f-\x9f【】]/.test(name);
-}
-
 export async function listCategories(config, options) {
   const categories = await get(config, `projects/${projectKey(config.backlog?.project)}/categories`, options);
   if (!Array.isArray(categories) || categories.some(item => !Number.isSafeInteger(item?.id) || item.id <= 0 || !validCategoryName(item.name))) throw new Error('Backlog 分类列表格式无效');
@@ -138,18 +168,6 @@ export function withProjectCategory(backlog, name, project = backlog?.project) {
 export async function rememberProjectCategory(filename, backlog, name) {
   const { original, saved } = await savedBacklog(filename, backlog);
   await replacePrivateJson(filename, { ...saved, backlog: withProjectCategory(saved.backlog, name, backlog.project) }, original);
-}
-
-export function categorySummary(summary, category, previousCategory) {
-  summary = cleanSummary(summary);
-  if (category || previousCategory) summary = summary.trimStart();
-  if (category && !validCategoryName(category)) throw new Error('分类名称无效');
-  const names = [category, previousCategory].filter(name => name && validCategoryName(name)).map(name => name.toLowerCase());
-  let prefix;
-  while ((prefix = /^【([^】]+)】\s*/.exec(summary)) && names.includes(prefix[1].toLowerCase())) {
-    summary = summary.slice(prefix[0].length);
-  }
-  return category ? `【${category}】${summary}` : summary;
 }
 
 export function titleCategoryWarning(summary, category) {

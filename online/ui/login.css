@@ -1,0 +1,79 @@
+:root {
+  --paper: #f7f7f2;
+  --ink: #202c29;
+  --muted: #5d6a64;
+  --teal: #195b4d;
+  --line: #dce1d9;
+  --serif: Georgia, 'Songti SC', STSong, serif;
+}
+* { box-sizing: border-box }
+body {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px 18px;
+  color: var(--ink);
+  background: var(--paper);
+  font: 15px/1.85 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+main {
+  --inset: clamp(24px, 6vw, 48px);
+  width: min(100%, 440px);
+  padding: var(--inset) var(--inset) 0;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 12px 36px #1b382c0a;
+  overflow-wrap: anywhere;
+}
+header { display: flex; align-items: center; gap: 12px; font: 600 25px/1 var(--serif) }
+header span { font: italic 42px/1 var(--serif); color: var(--teal); padding: 0 3px 4px; border-bottom: 2px solid }
+h1 { margin: 40px 0 10px; font: 600 clamp(26px, 6vw, 32px)/1.4 var(--serif) }
+p { color: var(--muted); margin: 0 }
+[role="status"] { font-size: 14px; margin-top: 18px; color: #8d3a2e }
+[role="status"]:empty { display: none }
+.login-action {
+  display: block;
+  width: 100%;
+  margin: 28px 0 36px;
+  background: var(--teal);
+  color: white;
+  border: none;
+  border-radius: 5px;
+  padding: 11px 16px;
+  font: inherit;
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+}
+a.login-action:hover { background: #114337 }
+a.login-action:focus-visible { outline: 2px solid var(--teal); outline-offset: 4px }
+.login-action:disabled { background: #e6eee6; color: var(--muted) }
+footer {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-top: 1px dashed var(--line);
+  margin-inline: calc(-1 * var(--inset));
+  padding: 22px;
+  color: var(--muted);
+  font-size: 13px;
+}
+footer::before, footer::after {
+  content: '';
+  position: absolute;
+  top: -10px;
+  width: 10px;
+  height: 18px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-left: none;
+  border-radius: 0 10px 10px 0;
+}
+footer::before { left: -1px }
+footer::after { right: -1px; transform: rotate(180deg) }
+svg { width: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round }
