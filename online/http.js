@@ -1,7 +1,7 @@
 import { cMapRoute, readerAssets } from '../src/core/reader-assets.js';
 
 export const projectPath = /^\/api\/projects\/([a-zA-Z0-9_-]{1,64})$/;
-export const draftPath = /^\/api\/projects\/([\w-]{1,64})\/(fields|reference|queue|cancel|generate|analyze)$/;
+export const draftPath = /^\/api\/projects\/([\w-]{1,64})\/(fields|reference|queue|cancel|generate|analyze|investigate|preview|upload|create|status|reconcile)$/;
 export const callback = '/auth/backlog/callback';
 export const completePath = '/auth/backlog/complete';
 export const stateCookie = '__Host-ticket-state';
@@ -45,8 +45,9 @@ export function checkRequest(req, origin) {
   const operation = draftPath.exec(path)?.[2];
   if (operation && operation !== 'fields') {
     if (req.method !== 'POST') return deny(405);
+    const content = operation === 'upload' ? /^application\/octet-stream$/i : /^application\/json(?:;\s*charset=utf-8)?$/i;
     if (req.headers.get('Origin') !== origin || req.headers.get('X-Ticket-Action') !== 'draft' ||
-        !/^application\/json(?:;\s*charset=utf-8)?$/i.test(req.headers.get('Content-Type') || '') ||
+        !content.test(req.headers.get('Content-Type') || '') ||
         req.headers.has('Content-Encoding')) return deny();
   } else if (path === '/auth/logout') {
     if (req.method !== 'POST') return deny(405);

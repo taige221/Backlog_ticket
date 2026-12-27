@@ -11,17 +11,20 @@ export function referenceText(description, url) {
   return mapIssueImageTags(description, () => '（截图见原票 ' + url + '）').replace(/\r\n/g, '\n');
 }
 
+// Use the same representation for stored comment citations and model input.
+export function commentMaterial(issue, comment) {
+  const url = issue.url + '#comment-' + comment.id;
+  const time = comment.updated || comment.created;
+  const missing = comment.missingAttachmentIds?.length ? '\n原评论有附件已删除或不可用。' : '';
+  return '原票评论 ' + url + (time ? '（' + time + '）' : '') + '\n' +
+    (referenceText(comment.content, url) || '该评论仅含附件。') + missing;
+}
+
 // Only selected evidence belongs in the prompt. Never expose the attachment catalogue or user records.
 export function sourceMaterial(material, issues, files = []) {
   const parts = [material];
   for (const issue of issues) {
-    for (const comment of issue.comments || []) {
-      const url = issue.url + '#comment-' + comment.id;
-      const time = comment.updated || comment.created;
-      const missing = comment.missingAttachmentIds?.length ? '\n原评论有附件已删除或不可用。' : '';
-      parts.push('原票评论 ' + url + (time ? '（' + time + '）' : '') + '\n' +
-        (referenceText(comment.content, url) || '该评论仅含附件。') + missing);
-    }
+    for (const comment of issue.comments || []) parts.push(commentMaterial(issue, comment));
   }
   for (const { url, name, id, text, image } of files) {
     parts.push((url ? '原票附件 ' + name + '（' + (id ? '附件 ID ' + id + '，' : '') + url + '）' : '本地文档 ' + name) + '\n' +
@@ -30,6 +33,14 @@ export function sourceMaterial(material, issues, files = []) {
   const result = parts.filter(Boolean).join('\n\n');
   if (result.length > 40_000) throw new Error('已选评论、附件内容与补充资料合计超过 40000 字，请精简后再试。');
   return result;
+}
+
+// Match the outline we tell the model to preserve. Do not migrate older drafts
+// if their project template has changed, or restructure a translation.
+export function draftStructure({ mode, previous, template, format }) {
+  if (mode === 'revise' && previous && template && bodyHeadings(template, format).length &&
+      matchesTemplateStructure(previous.description, template, format)) return template;
+  return previous?.description ?? template;
 }
 
 export function editorDraft(body, delivery = {}) {
@@ -42,7 +53,7 @@ export function editorDraft(body, delivery = {}) {
   const fixed = translating ? bodyHeadings(skeleton, format).map(item => item.title) : [];
   const localize = text => translating ? localizeGenericHeadings(text, format, language, fixed) : text;
   const base = previous && { ...previous, description: localize(previous.description) };
-  const structure = base?.description ?? skeleton;
+  const structure = draftStructure({ mode, previous: base, template: skeleton, format });
   const original = previous?.description;
   const input = { ...body, template: skeleton, previous: base };
   if (reference) {
@@ -50,20 +61,21 @@ export function editorDraft(body, delivery = {}) {
     input.reference = Array.isArray(reference) ? reference.map(clean) : clean(reference);
   }
   return {
-    input,
+    input, structure,
     // Run before updating any form field, even if the model supplied valid JSON.
-    finish(result) {
+    finish(result, { needsReview = false } = {}) {
       const draft = withoutLegacyNotes(result, format);
       const description = mode === 'title' ? original :
         linkReferenceImages(localize(withoutTemplateFillingHints(draft.description, hints, format)), references, localNames);
       const unknowns = mode === 'title' ? [] : draft.unknowns;
-      if (description.length > 40_000 || (structure && !matchesTemplateStructure(description, structure, format))) {
+      if (description.length > 40_000 || (!needsReview && structure && !matchesTemplateStructure(description, structure, format))) {
         throw new Error('正文长度或章节顺序不符合要求。');
       }
-      assertDraftWording(description, format, { preserveNarration: description === original, unknowns });
+      assertDraftWording(description, format, { preserveNarration: needsReview || description === original, unknowns });
       const { summary } = draft;
       validateDraft({ version: 1, attachments: [], summary, description, unknowns, language });
-      return { summary, description, unknowns };
+      return { summary, description, unknowns, ...(draft.category && { category: draft.category }),
+        ...(mode !== 'title' && draft.review?.length && { review: draft.review }) };
     },
   };
 }

@@ -33,7 +33,7 @@ function checkCookie(response, name, clear = false) {
   } else {
     assert.ok(cookie.length > name.length + 1);
     const ttl = Number(/Max-Age=(\d+)/.exec(line)?.[1]);
-    assert.ok(ttl > 0 && ttl <= (name === stateName ? 600 : 3600));
+    assert.ok(ttl > 0 && ttl <= (name === stateName ? 600 : 8 * 3600));
   }
   return cookie;
 }

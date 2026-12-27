@@ -1,0 +1,28 @@
+{
+  "project": "example",
+  "repositories": [
+    {
+      "id": "web",
+      "label": "界面",
+      "purpose": "页面布局、界面文言和输入校验",
+      "directory": "/absolute/path/to/web",
+      "ref": "refs/remotes/origin/dev",
+      "directories": ["src"],
+      "extensions": [".ts", ".tsx", ".js", ".jsx", ".css", ".scss"],
+      "excludeTests": true,
+      "daily": true,
+      "maxAgeHours": 72
+    },
+    {
+      "id": "service",
+      "label": "服务",
+      "purpose": "接口、权限和数据查询",
+      "directory": "/absolute/path/to/service",
+      "ref": "refs/remotes/origin/dev",
+      "directories": ["src"],
+      "extensions": [".java", ".kt", ".sql"],
+      "excludeTests": true,
+      "daily": false
+    }
+  ]
+}

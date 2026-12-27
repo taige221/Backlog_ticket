@@ -1,0 +1,40 @@
+.source-delta .dr-changes > ul { padding-inline-start:1.5em; overflow-wrap:anywhere; white-space:pre-wrap }
+.source-delta section { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:12px }
+.source-delta section h4 { margin:0; grid-column:1/-1 }
+.source-delta section div { background:#f6f7f3; padding:10px; min-width:0 }
+.source-delta section div + div { background:#ecf6ee }
+.source-delta section p { white-space:pre-wrap; overflow-wrap:anywhere; max-height:30vh; overflow:auto }
+@media (max-width:600px) { .source-delta section { grid-template-columns:minmax(0,1fr) } }
+.shot-list .shot-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; border-bottom:1px solid var(--line,#dde5df); padding:5px 0 11px; min-width:0 }
+.shot-list .shot-row > img { width:64px; height:48px; object-fit:contain; cursor:zoom-in; border-radius:5px }
+.shot-list .shot-row > span { flex:1; min-width:0; overflow-wrap:anywhere }
+.shot-list .shot-actions { display:flex; flex-wrap:wrap; align-items:center; gap:4px; min-width:0; width:100% }
+.shot-list .shot-actions button,.shot-viewer button,.shot-list .shot-actions summary { padding:4px 8px; font-weight:500; line-height:1.45; font-family:inherit; font-size:13px; border:0; color:var(--teal,#195b4d); background:transparent; border-radius:5px; cursor:pointer }
+.shot-list .shot-actions button:first-child,.shot-viewer button:hover,.shot-list .shot-actions button:hover { background:var(--tint,#e6eee6) }
+.shot-list .shot-actions button:disabled { opacity:.4; cursor:default }
+.shot-list .shot-actions details[open] { flex-basis:100%; display:grid; gap:5px }
+.shot-list .shot-actions input[type=text] { min-width:0; width:100%; padding:6px 10px; font-size:13px; margin-top:4px }
+dialog.shot-viewer { width:min(94vw,1320px); max-width:94vw; max-height:94dvh; background:white; border:0; border-radius:12px; padding:16px; color:var(--ink,#202c29) }
+/* Reserve the controls' natural height. Only the image and long notes scroll. */
+dialog.shot-viewer[open] { display:grid; grid-template-rows:auto minmax(0,1fr); overscroll-behavior:contain }
+.shot-viewer::backdrop { background:#122f29ab }
+.shot-viewer header { display:flex; align-items:center; gap:6px; background:none; padding:0 0 10px; min-height:0; border:0 }
+.shot-viewer strong { margin-right:auto }
+.shot-viewer > div { display:grid; grid-template-rows:minmax(0,1fr); min-width:0 }
+.shot-viewer .shot-pair { grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px }
+.shot-viewer section { display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-rows:auto minmax(0,1fr); align-items:center; gap:7px; padding:0; min-width:0 }
+.shot-viewer select { min-width:0; width:100%; padding:7px; font-size:14px }
+.shot-viewer section > div { grid-column:1/-1; align-self:stretch; overflow:auto; max-height:68dvh; background:#f4f6f4 }
+.shot-viewer img { display:block; width:100%; max-height:100%; object-fit:contain; cursor:zoom-in }
+.shot-viewer .full img { width:auto; height:auto; max-width:none; max-height:none; cursor:zoom-out }
+.shot-viewer small { grid-column:1/-1; overflow-wrap:anywhere; max-height:min(8em,20dvh); overflow:auto }
+.shot-viewer .shot-switch { display:none }
+@media (max-width:700px) {
+  .shot-viewer .shot-pair { grid-template-columns:minmax(0,1fr) }
+  .shot-viewer header { flex-wrap:wrap }
+  .shot-viewer .shot-switch:not([hidden]) { display:inline-block; background:var(--tint,#e6eee6) }
+  /* Both pictures size the same cell. The switch stays put for portrait and landscape captures. */
+  .shot-viewer .shot-pair section { grid-area:1 / 1; align-content:start }
+  .shot-viewer .shot-pair[data-side="0"] section + section,
+  .shot-viewer .shot-pair[data-side="1"] section:first-child { visibility:hidden; pointer-events:none }
+}

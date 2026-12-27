@@ -1,3 +1,6 @@
+import { deprecatedFields } from './evidence.js';
+import { revisionParts } from './draft-review.js';
+import { viewPictures } from './screenshot-tools.js';
 import { documentPreview } from './documents.js';
 import { attachmentKind, documentType, attachmentParent, maxComments, maxRelatedIssues, suggestedLinks } from './references.js';
 
@@ -89,7 +92,9 @@ function changesSince(before, after) {
       review.push('评论 #' + row.id + ' 已更新');
     }
   }
-  const old = before.attachments || [], files = after.attachments || [];
+  // Older saved drafts only know the chosen attachments, not the original catalogue.
+  if (!Array.isArray(before.attachments)) return { changes, review };
+  const old = before.attachments, files = after.attachments || [];
   for (const file of files) {
     const was = old.find(item => item.id === file.id);
     if (!was) changes.push('新增附件 ' + file.name);
@@ -124,13 +129,73 @@ function checkbox(text, checked, change) {
   return label;
 }
 
+// Limit impact hints to explicit citations and exact technical terms that changed.
+// A matching field can also be used by unrelated APIs, so never replace it here.
+export function affectedDraft(draft, key, parts) {
+  if (!draft?.description) return [];
+  const cited = new Set(['issue:' + key]);
+  const keywords = text => new Set((text || '').match(/\b(?:[a-z]\w*[A-Z]\w*|[A-Z]\w*_[A-Z0-9_]+)\b/g) || []);
+  const changed = new Set();
+  for (const part of parts) {
+    if (part.source) cited.add(part.source);
+    const prior = keywords(part.before), next = keywords(part.after);
+    const oldTerms = deprecatedFields(part.after);
+    for (const word of prior) if (!next.has(word) || oldTerms.has(word)) changed.add(word);
+    for (const word of next) if (!prior.has(word)) changed.add(word);
+  }
+  const hits = new Set();
+  for (const row of draft.review || []) {
+    if (row.anchor && row.ids?.some(id => cited.has(id)) && draft.description.includes(row.anchor)) hits.add(row.anchor);
+  }
+  for (const line of [draft.summary, ...draft.description.split('\n')]) {
+    if ([...keywords(line)].some(term => changed.has(term))) hits.add(line.trim());
+  }
+  return [...hits];
+}
+
+function showDelta(key, parts, owner, draft) {
+  const dialog = node('dialog');
+  dialog.className = 'dr-dialog source-delta';
+  dialog.setAttribute('aria-label', '查看方案变更');
+  const bar = node('div'), title = node('strong', key + ' · 关联资料变更');
+  const close = button('关闭', () => dialog.close());
+  bar.className = 'dr-bar';
+  title.className = 'dr-heading';
+  close.className = 'dr-button';
+  bar.append(title, close);
+  const content = node('div');
+  content.className = 'dr-changes';
+  content.append(node('p', '核对标题、参数、示例和验收点后再修订。现有草稿会保留。'));
+  for (const part of parts) {
+    const section = node('section');
+    section.append(node('h4', part.label));
+    for (const [label, text] of [['上次读取', part.before], ['当前资料', part.after]]) {
+      const cell = node('div');
+      cell.append(node('small', label), node('p', text || '（空）'));
+      section.append(cell);
+    }
+    content.append(section);
+  }
+  const affected = affectedDraft(draft, key, parts);
+  if (affected.length) {
+    const list = node('ul');
+    for (const text of affected) list.append(node('li', text));
+    content.append(node('h4', '草稿中需核对的内容'), list);
+  }
+  dialog.append(bar, content);
+  dialog.onclose = () => dialog.remove();
+  owner.append(dialog);
+  dialog.showModal();
+}
+
 // The panel keeps previews and unselected comments in memory only. The caller owns the saved selection.
-export function sourcePanel(container, { run, read, update, add, changed, scope, vision, allowText = true }) {
+export function sourcePanel(container, { run, read, update, add, changed, scope, vision, getDraft, allowText = true }) {
   const pages = new Map();
   const previews = new Map();
-  const notices = new Map();
+  const notices = new Map(), deltas = new Map();
   const pendingDocuments = new WeakSet();
   let current = [];
+  let lifetime = new AbortController();
 
   function release(index) {
     const file = previews.get(index);
@@ -144,15 +209,29 @@ export function sourcePanel(container, { run, read, update, add, changed, scope,
     if (key) {
       pages.delete(key);
       notices.delete(key);
+      deltas.delete(key);
     } else {
+      lifetime.abort();
+      lifetime = new AbortController();
       pages.clear();
       notices.clear();
+      deltas.clear();
       current = [];
     }
   }
 
   function reconcile(before, after, refresh) {
     const { changes, review } = changesSince(before, after);
+    if (review.length) {
+      const diff = revisionParts(before, after).filter(part => part.changed);
+      for (const row of after.comments || []) {
+        const old = before.comments?.find(comment => comment.id === row.id);
+        if (old && old.content !== row.content) diff.push({
+          label: '评论 #' + row.id, source: 'comment:' + row.id, before: old.content || '', after: row.content || '',
+        });
+      }
+      if (diff.length) deltas.set(after.key, diff);
+    }
     for (const [index, value] of previews) {
       if (value.key !== after.key) continue;
       const fresh = after.attachments?.find(file => file.id === value.id);
@@ -245,6 +324,7 @@ export function sourcePanel(container, { run, read, update, add, changed, scope,
       details.append(button('刷新关联资料', () => run(task =>
         load([{ key, commentIds: [], refresh: true }], task, key))));
       if (notices.has(key)) details.append(node('p', notices.get(key)));
+      if (deltas.has(key)) details.append(button('查看方案变更', () => showDelta(key, deltas.get(key), card, getDraft?.())));
       const links = suggestedLinks(description, scope(issue)).filter(link => {
         const [other, id] = link.split('#comment-');
         return !issues.some(item => item.key === other && (!id || item.comments?.some(c => c.id === Number(id))));
@@ -311,7 +391,7 @@ export function sourcePanel(container, { run, read, update, add, changed, scope,
           (parent ? ' · #comment-' + parent.id : '')));
         if (!kind) block.append(node('small', '请在原票查看此格式或大小的附件'));
         else if (!value) block.append(button('读取附件', () => run(async task => {
-          if (previews.size >= 10) throw new Error('最多同时预览 10 个附件，请先关闭其他预览。');
+          if (previews.size >= 15) throw new Error('最多同时预览 15 个附件，请先关闭其他预览。');
           const blob = await read(key, { kind: 'attachment', id: file.id }, task);
           if (blob.size !== file.size || (kind === 'document' ? blob.type !== documentType(file.name) :
             kind === 'text' ? blob.type !== 'text/plain' : !blob.type.startsWith('image/'))) {
@@ -330,15 +410,15 @@ export function sourcePanel(container, { run, read, update, add, changed, scope,
             const img = node('img');
             img.alt = file.name;
             img.src = value.preview;
-            block.append(img);
+            const open = () => {
+              const pictures = [...previews.values()].filter(item => item.image);
+              viewPictures(pictures.map(item => ({ name: item.name, src: item.preview })), pictures.indexOf(value), false, lifetime.signal);
+            };
+            img.onclick = open;
+            block.append(img, button('放大 / 对比', open));
           } else block.append(node('p', value.text));
           if (!value.doc && (value.image ? vision : allowText)) {
             block.append(checkbox('发送给 AI', !!value.selected, checked => run(() => {
-              const files = selected();
-              if (checked && (files.length >= 5 || files.reduce((sum, item) => sum + item.size, file.size) > 10 * 1024 * 1024)) {
-                draw(issues);
-                throw new Error('原票附件最多选择 5 个，合计不超过 10 MiB。');
-              }
               value.selected = checked;
               try { changed(); }
               catch (error) { value.selected = false; draw(issues, key); throw error; }
@@ -371,5 +451,16 @@ export function sourcePanel(container, { run, read, update, add, changed, scope,
     draw(current);
   }
 
-  return { draw, clear, selected, deselect, load, snapshot, restore };
+  function skip(part) {
+    for (const file of previews.values()) {
+      if (file.image && file.blob === part) file.selected = false;
+      else if (!file.doc?.skip(part)) continue;
+      draw(current, file.key);
+      return true;
+    }
+    return false;
+  }
+
+  return { draw, clear, selected, deselect, load, snapshot, restore, skip, hasChanges: () => deltas.size > 0,
+    acceptChanges: () => deltas.clear(), previewImages: () => [...previews.values()].filter(file => file.image) };
 }

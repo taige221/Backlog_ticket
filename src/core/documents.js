@@ -1,4 +1,5 @@
-import { attachmentKind, availableAttachmentName, documentSignature } from './references.js';
+import { checkVisuals } from './limits.js';
+import { attachmentKind, availableAttachmentName, documentSignature, localText } from './references.js';
 import { spreadsheet } from './spreadsheet.js';
 
 const maxBytes = 10 * 1024 * 1024;
@@ -83,6 +84,7 @@ export async function documentPreview(file, blob, { run, changed, vision, allowT
   function check(index, label, part) {
     const id = index + (part.text ? 'text' : 'image');
     const box = Object.assign(node('input'), { type: 'checkbox', checked: chosen.has(id) });
+    box.dataset.part = id;
     box.onchange = () => {
       if (box.checked) chosen.set(id, { index, label: book.items[index].label, ...part });
       else chosen.delete(id);
@@ -130,6 +132,16 @@ export async function documentPreview(file, blob, { run, changed, vision, allowT
   catch (error) { book.close?.(); throw error; }
   return {
     root, selected, close: () => book.close?.(),
+    skip(part) {
+      for (const [id, selected] of chosen) {
+        if (selected !== part) continue;
+        chosen.delete(id);
+        for (const box of body.querySelectorAll('input')) if (box.dataset.part === id) box.checked = false;
+        refresh();
+        return true;
+      }
+      return false;
+    },
     deselect() {
       chosen.clear();
       for (const box of body.querySelectorAll('input')) box.checked = false;
@@ -138,26 +150,52 @@ export async function documentPreview(file, blob, { run, changed, vision, allowT
   };
 }
 
-export function checkSelection(files) {
-  if (files.length > 5 || files.reduce((sum, file) => sum + file.size, 0) > maxBytes) {
-    throw new Error('文档和原票附件最多选择 5 个，合计不超过 10 MiB。');
+export function checkSelection(files, screenshots = []) {
+  const documents = files.filter(file => !file.image);
+  const images = files.filter(file => file.image);
+  if (documents.length > 5 || documents.reduce((sum, file) => sum + file.size, 0) > maxBytes) {
+    throw new Error('文档和原票非图片附件最多选择 5 份，合计不超过 10 MiB。');
   }
-  const parts = files.flatMap(file => file.parts || []);
-  if (parts.filter(part => part.dataUrl).length + files.filter(file => file.image).length > 5 ||
-      parts.reduce((sum, part) => sum + (part.dataUrl?.length || 0), 0) > 12 * 1024 * 1024) {
-    throw new Error('原票图片与文档识图合计最多 5 张，请减少图像或页数。');
+  const parts = documents.flatMap(file => file.parts || []);
+  const pages = parts.filter(part => part.dataUrl).length;
+  checkVisuals([...screenshots, ...images], pages);
+  if (parts.reduce((sum, part) => sum + (part.dataUrl?.length || 0), 0) > 12 * 1024 * 1024) {
+    throw new Error('文档识图最多 5 张，请减少图像或页数。');
   }
-  if (parts.reduce((sum, part) => sum + (part.text?.length || 0), 0) > 40000) {
+  if (documents.reduce((sum, file) => sum + (file.text?.length || 0), 0) +
+      parts.reduce((sum, part) => sum + (part.text?.length || 0), 0) > 40000) {
     throw new Error('已选文档内容超过 40000 字，请减少选择。');
   }
+}
+
+async function textPreview(blob, { changed, run, allowText = true }) {
+  if (!blob.size || blob.size > 128 * 1024) throw new Error('文本资料须为非空且不超过 128 KiB 的 UTF-8 文件。');
+  let text;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(await blob.arrayBuffer()); }
+  catch { throw new Error('无法按 UTF-8 读取，请检查文件编码。'); }
+  if (!text.trim() || text.includes('\0')) throw new Error('请提供有效的 Markdown 或纯文本文件。');
+  const root = node('div'), label = node('label', '发送文字给 AI · ' + text.length + ' 字');
+  const box = Object.assign(node('input'), { type: 'checkbox' });
+  root.className = 'doc-preview';
+  label.prepend(box);
+  root.append(node('pre', text));
+  if (allowText) root.append(label);
+  box.onchange = () => {
+    try { changed(); }
+    catch (error) { box.checked = false; run(() => { throw error; }); }
+  };
+  return {
+    root, close() {}, deselect() { box.checked = false; },
+    selected: () => box.checked ? [{ index: 0, label: '全文', text }] : [],
+  };
 }
 
 export function localDocuments(container, options) {
   const previews = new Map(), pending = new WeakSet();
   const input = node('input');
-  Object.assign(input, { type: 'file', accept: '.pdf,.xlsx,.xls', multiple: true, hidden: true });
-  const choose = button('＋ 读取 PDF / Excel', () => input.click());
-  input.setAttribute('aria-label', '从电脑选择 PDF 或 Excel');
+  Object.assign(input, { type: 'file', accept: '.pdf,.xlsx,.xls,.md,.txt', multiple: true, hidden: true });
+  const choose = button('＋ 读取 PDF / Excel / Markdown', () => input.click());
+  input.setAttribute('aria-label', '从电脑选择 PDF 或 Excel、Markdown 或文本');
   const list = node('div');
   const selected = () => [...previews].map(([file, preview]) =>
     ({ name: file.name, size: file.size, parts: preview.selected() })).filter(file => file.parts.length);
@@ -166,7 +204,8 @@ export function localDocuments(container, options) {
       if (previews.size >= 5) throw new Error('最多同时预览 5 份文档。');
       // Keep one stable label for the preview, model input and any background retry.
       const file = { name: availableAttachmentName(blob.name, [...previews.keys()]), size: blob.size };
-      const preview = await documentPreview(file, blob, options, task);
+      const preview = localText(blob.name) ? await textPreview(blob, options) : await documentPreview(file, blob, options, task);
+      if (task?.aborted) { preview.close(); task.throwIfAborted(); }
       const card = node('div');
       const remove = button('移除', () => {
         preview.close();
@@ -188,6 +227,7 @@ export function localDocuments(container, options) {
   container.append(input, choose, node('small', '仅发送勾选内容，原文件不附到工单。识图可能额外计费。'), list);
   return {
     add, selected,
+    skip: part => [...previews.values()].some(doc => doc.skip?.(part)),
     // Desktop generations can continue in another conversation. Keep only the selected
     // previews available for a retry, without writing any reader state to the draft.
     snapshot() {

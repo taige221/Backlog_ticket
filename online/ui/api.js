@@ -1,13 +1,16 @@
+import { workbenchError } from './errors.js';
+import { queuedTask } from './ai-task.js';
 import { editorDraft } from '../../src/core/editor-draft.js';
-import { aiLimits } from '../ai-limits.js';
+import { aiClientVersion, aiLimits, conversationLimits } from '../ai-limits.js';
 import { imageCopy } from './image.js';
 
 const messages = {
-  400: '请检查输入内容、关联票号、图片或模板。',
+  400: '请检查输入内容、关联票号、图片或模板。模型或思考档位有变时，请刷新后重新选择。',
   401: '登录已失效，请重新登录。',
   403: '当前账号无权读取此项目或关联工单。',
   404: '找不到请求的项目或资料。',
   409: '当前登录账号已改变，请刷新权限。',
+  412: '工作台已升级，请先保留未保存的内容，再刷新页面核对草稿。',
   413: '内容过长，请缩短资料或选择较小的图片。',
   429: '已有任务正在处理，或已达到调用上限。请稍后再试。',
   502: '模型未返回有效的结果。原稿已保留，请核对后再试。',
@@ -15,79 +18,122 @@ const messages = {
   504: '模型响应超时，可能已产生用量。未自动重试。',
 };
 
-export async function request(path, { partition, body, signal, timeout = 20000 } = {}) {
+const generationFailures = {
+  conversation_format: 'AI 未返回有效的对话内容。消息已保留，请重试或切换模型。',
+  truncated: '模型输出达到上限，草稿不完整。原稿已保留，请降低思考强度或精简资料后重试。',
+  draft_format: '已收到模型回复，但草稿格式不符合要求。原稿已保留，可更换模型重试。',
+  upstream: '模型服务未返回可用的正文。原稿已保留，请稍后重试或切换模型。',
+};
+
+export async function request(path, { partition, body, upload, signal, timeout = 20000, keepalive = false } = {}) {
   const headers = {};
   if (partition) headers['X-Ticket-Partition'] = partition;
   if (body) {
-    headers['Content-Type'] = 'application/json';
+    headers['Content-Type'] = upload ? 'application/octet-stream' : 'application/json';
     headers['X-Ticket-Action'] = 'draft';
-    if (path.endsWith('/generate')) headers['X-Ticket-Editor'] = '1';
+    if (/\/(queue|generate|analyze|investigate)$/.test(path)) headers['X-Ticket-Client'] = aiClientVersion;
+    if (upload) {
+      headers['X-Ticket-Preview'] = upload.token;
+      headers['X-Ticket-Index'] = String(upload.index);
+      headers['X-Ticket-Filename'] = encodeURIComponent(body.name);
+    }
+    if (path.endsWith('/generate') || path.endsWith('/investigate')) headers['X-Ticket-Editor'] = '1';
   }
   const deadline = AbortSignal.timeout(timeout);
   try {
     const res = await fetch(path, {
-      method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body),
-      cache: 'no-store', redirect: 'error', mode: 'same-origin', referrerPolicy: 'same-origin',
+      method: body ? 'POST' : 'GET', headers, body: upload ? body : body && JSON.stringify(body),
+      cache: 'no-store', redirect: 'error', mode: 'same-origin', referrerPolicy: 'same-origin', keepalive,
       signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     });
-    if (!res.ok) throw Object.assign(new Error(messages[res.status] || '请求失败，请稍后再试。'), { status: res.status });
+    if (!res.ok) {
+      const submitting = /\/(?:preview|upload|create|status|reconcile)$/.test(path);
+      let code = 'REQUEST_FAILED', outcome;
+      let message = submitting && res.status === 502 ? 'Backlog 暂时无法返回结果。' : messages[res.status];
+      if (path.endsWith('/generate') && res.status === 502) {
+        const result = await res.json().catch(() => null);
+        if (Object.hasOwn(generationFailures, result?.failure)) message = generationFailures[result.failure];
+      }
+      if (path.endsWith('/generate') && [504, 524].includes(res.status)) {
+        message = messages[504] + '原稿已保留，可降低思考强度后重试。';
+      }
+      if (submitting && res.status === 422) {
+        const result = await res.json();
+        if (typeof result.message !== 'string' || !result.message) throw new Error();
+        message = result.message;
+        code = result.code || 'SUBMISSION_INVALID';
+        if (path.endsWith('/create') && result.outcome === 'not_sent') outcome = result.outcome;
+      }
+      throw workbenchError(code, message || '请求失败，请稍后再试。', { status: res.status, outcome });
+    }
     return body?.kind === 'attachment' ? await res.blob() : await res.json();
   } catch (error) {
     if (signal?.aborted || error.status) throw error;
-    throw new Error('连接中断或等待超时，结果尚未确认。请保留原稿，系统不会自动重试。');
+    throw workbenchError('RESULT_UNKNOWN', '连接中断或等待超时，结果尚未确认。请保留原稿，系统不会自动重试。');
   }
-}
-
-function wait(signal) {
-  signal.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    function stop() { clearTimeout(timer); reject(signal.reason); }
-    const timer = setTimeout(() => { signal.removeEventListener('abort', stop); resolve(); }, 2500);
-    signal.addEventListener('abort', stop, { once: true });
-  });
 }
 
 export function client(project, partition, lifetime, invalidate) {
   const path = '/api/projects/' + encodeURIComponent(project.id) + '/';
-  async function send(operation, body, signal = lifetime) {
+  async function send(operation, body, signal = lifetime, upload) {
     try {
-      return await request(path + operation, { partition, body, signal,
-        timeout: aiLimits[operation]?.browserMs ?? 22_000 });
+      return await request(path + operation, { partition, body, signal, upload,
+        timeout: operation === 'investigate' && body.op === 'step' ? aiLimits.generate.browserMs :
+          aiLimits[operation]?.browserMs ?? (upload || operation === 'create' ? 65_000 : 22_000) });
     } catch (error) {
       if (!lifetime.aborted && [401, 409].includes(error.status)) invalidate(error.status);
       throw error;
     }
   }
-  async function run(action, input, { signal, onQueue } = {}) {
-    const stop = signal ? AbortSignal.any([lifetime, signal]) : lifetime;
-    stop.throwIfAborted();
-    const job = crypto.randomUUID();
-    const ticket = { action, job };
-    let complete = false;
-    try {
-      for (;;) {
-        const result = await send('queue', ticket, stop);
-        if (result.ready) break;
-        onQueue?.(result.position);
-        await wait(stop);
-      }
-      const value = await send(action, { job, input }, stop);
-      complete = true;
-      return value;
-    } finally {
-      // A best-effort cancellation cannot release an in-flight upstream call.
-      if (!complete) request(path + 'cancel', { partition, body: ticket, timeout: 6000 }).catch(() => {});
-    }
-  }
+  const run = queuedTask({ lifetime, send,
+    cancelJob: ticket => request(path + 'cancel', { partition, body: ticket, timeout: 3000 }),
+  });
   return {
     fields: () => send('fields'),
+    investigate: (body, signal) => send('investigate', body, signal ? AbortSignal.any([lifetime, signal]) : lifetime),
+    // A completed run is acknowledged only after the conversation commits.
+    // An explicit stop can still release a lease during navigation.
+    closeConversationInvestigation: (id, complete, signal) => request(path + 'investigate', {
+      partition, body: { op: complete ? 'ack' : 'cancel', id }, signal, timeout: 4000, keepalive: true,
+    }),
+    preview: body => send('preview', body),
+    upload: (token, index, file) => send('upload', file, lifetime, { token, index }),
+    create: body => send('create', body),
+    status: body => send('status', body),
+    releasePreview: (rootId, token) => request(path + 'status', {
+      partition, body: { rootId, token, release: true, abandon: true, preparationOnly: true }, timeout: 4000, keepalive: true,
+    }),
+    acknowledgeSubmission: (rootId, token) => request(path + 'status', {
+      partition, body: { rootId, token, acknowledge: true }, timeout: 4000, keepalive: true,
+    }),
+    reconcile: body => send('reconcile', body),
     reference: (input, signal, extra) => send('reference', { input, kind: 'issue', ...extra }, signal),
+    converse: (input, options) => run('generate', input, options),
     async generate(body, options) {
       const { input, finish } = editorDraft(body, options?.delivery);
       const result = await run('generate', input, options);
+      // A checked finding already passed the independent evidence review.
+      // Keep it out of the writing model and validate the assembled body.
+      if (options?.conclusion) {
+        result.description = withConclusion(result.description, options.conclusion, input.language, input.format);
+      }
       try { return finish(result); }
-      catch { throw new Error(messages[502]); }
+      catch { throw new Error('模型已返回草稿，但未通过模板或文案检查。原稿已保留，请核对模板或更换模型。'); }
     },
     analyze: async (file, options) => run('analyze', await imageCopy(file), options),
   };
+}
+
+function withConclusion(description, text, language, format) {
+  const label = {
+    'zh-CN': '代码调查（静态，未运行验证）',
+    ja: 'コード調査（静的調査のみ、動作未検証）',
+    en: 'Code investigation (static review only, not runtime-tested)',
+  }[language];
+  const heading = (format === 'markdown' ? '## ' : format === 'backlog' ? '** ' : '') + label;
+  const body = description.includes(text)
+    ? (description.includes(label) ? description : description.replace(text, () => label + '\n' + text))
+    : description.trimEnd() + '\n\n' + heading + '\n\n' + text;
+  if (body.length > conversationLimits.draft) throw new Error('加入调查结论后正文超过 40000 字，请精简后重试。');
+  return body;
 }

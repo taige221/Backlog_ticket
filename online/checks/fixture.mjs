@@ -14,7 +14,10 @@ const projects = [
 
 async function seed(db) {
   for (const file of ['0001_access', '0002_project_identity', '0003_oauth', '0004_oauth_project_identity',
-    '0005_oauth_cleanup', '0006_ai_queue', '0007_ai_usage']) {
+    '0005_oauth_cleanup', '0006_ai_queue', '0007_ai_usage', '0008_submissions', '0009_source', '0010_investigations',
+    '0011_source_dirty', '0012_project_member_grants', '0013_project_source_grants', '0014_model_catalog',
+    '0015_ai_stop', '0016_oauth_refresh', '0017_login_summary', '0018_submission_outcomes', '0019_preview_retention',
+    '0020_legacy_claims', '0021_submission_acknowledgements']) {
     const sql = await readFile(new URL('../migrations/' + file + '.sql', import.meta.url), 'utf8');
     // Trigger bodies contain semicolons and must be applied as a single statement.
     const parts = file.endsWith('_identity') || file.endsWith('_cleanup') ? [sql]
@@ -34,18 +37,24 @@ async function seed(db) {
   }
 }
 
-function fakeBacklog() {
+function fakeBacklog(create, models) {
   const calls = [], overrides = new Map(), modelCalls = [];
   const users = new Map(['测试成员', '第二成员', '没有授权'].map((name, i) => [i + 1, {
     id: i + 1, name,
-    projects: projects.map(([, projectKey, name, , id]) => ({ id, projectKey, name, archived: false })),
+    projects: projects.map(([, projectKey, name, , id]) => ({ id, projectKey, name, archived: false, ...(create && {textFormattingRule: 'markdown'}) })),
   }]));
   async function respond(req) {
     const url = new URL(req.url);
     if (url.origin === 'https://openrouter.ai') {
-      assert.equal(url.pathname, '/api/v1/chat/completions');
       assert.equal(req.headers.get('authorization'), 'Bearer synthetic-model');
       assert.equal(req.headers.has('cookie'), false);
+      if (url.pathname === '/api/v1/models/user' && models) {
+        assert.equal(req.method, 'GET');
+        assert.equal(url.search, '');
+        calls.push('models');
+        return overrides.get('models')?.() ?? Response.json({ data: models });
+      }
+      assert.equal(url.pathname, '/api/v1/chat/completions');
       const body = await req.json();
       modelCalls.push(body);
       if (overrides.has('model')) return overrides.get('model')(body);
@@ -58,15 +67,21 @@ function fakeBacklog() {
     assert.equal(url.origin, backlog);
     for (const key of ['cookie', 'cf-access-jwt-assertion', 'x-internal-user']) assert.equal(req.headers.has(key), false);
     if (url.pathname === '/api/v2/oauth2/token') {
-      calls.push('token');
       assert.equal(req.method, 'POST');
       assert.equal(req.headers.has('authorization'), false);
       assert.match(req.headers.get('content-type'), /^application\/x-www-form-urlencoded/i);
       assert.equal(url.search, '');
       const form = new URLSearchParams(await req.text());
-      assert.equal(form.get('grant_type'), 'authorization_code');
       assert.equal(form.get('client_id'), client);
       assert.equal(form.get('client_secret'), secret);
+      if (form.get('grant_type') === 'refresh_token') {
+        calls.push('refresh');
+        assert.deepEqual([...form.keys()].sort(), ['client_id', 'client_secret', 'grant_type', 'refresh_token']);
+        if (overrides.has('refresh')) return overrides.get('refresh')(form.get('refresh_token'));
+        return Response.json({ error: 'invalid_grant' }, { status: 400 });
+      }
+      calls.push('token');
+      assert.equal(form.get('grant_type'), 'authorization_code');
       assert.equal(form.get('redirect_uri'), callback);
       if (overrides.has('token')) return overrides.get('token')();
       const id = /^fixture-code-(\d+)$/.exec(form.get('code'))?.[1];
@@ -76,9 +91,29 @@ function fakeBacklog() {
         access_token: 'fixture-access-' + id, refresh_token: 'fixture-refresh-' + id,
       });
     }
-    assert.equal(req.method, 'GET');
-    const user = users.get(Number(/^Bearer fixture-access-(\d+)$/.exec(req.headers.get('authorization'))?.[1]));
+    const user = users.get(Number(/^Bearer fixture-access-(\d+)(?:-new)?$/.exec(req.headers.get('authorization'))?.[1]));
     assert.ok(user, 'expected a synthetic Bearer token');
+    if (create && req.method === 'POST') {
+      assert.equal(url.search, '');
+      const upload = url.pathname === '/api/v2/space/attachment';
+      if (!upload) assert.equal(url.pathname, '/api/v2/issues');
+      const action = upload ? 'upload' : 'create';
+      calls.push(action);
+      if (overrides.has(action)) return overrides.get(action)(req);
+      if (upload) {
+        const file = (await req.formData()).get('file');
+        return Response.json({ id: calls.length, name: file.name, size: file.size });
+      }
+      const data = new URLSearchParams(await req.text());
+      assert.equal(data.get('projectId'), '101');
+      return Response.json({ id: 77, projectId: 101, issueKey: 'A-77' }, { status: 201 });
+    }
+    assert.equal(req.method, 'GET');
+    if (url.pathname === '/api/v2/priorities') {
+      calls.push('priorities');
+      return overrides.get('priorities')?.() ?? Response.json([{ id: 3, name: 'Normal' }]);
+    }
+    if (url.pathname === '/api/v2/issues' && overrides.has('search')) return overrides.get('search')(url);
     if (url.pathname === '/api/v2/users/myself') {
       calls.push('myself');
       assert.equal(url.search, '');
@@ -128,11 +163,14 @@ export function setCookie(response, name) {
   return line;
 }
 
-export async function fixture({ configured = true, model = false } = {}) {
+export async function fixture({ configured = true, model = false, create = false, source = false, models } = {}) {
   const { pages, worker } = await bundle();
-  const provider = fakeBacklog();
+  const provider = fakeBacklog(create, models);
   const bindings = {
     TICKET_ENV: 'staging', PUBLIC_ORIGIN: origin, BACKLOG_ORIGIN: backlog,
+    ...(create && { ALLOW_CREATE: 'true' }),
+    ...(source && { ALLOW_SOURCE: 'true' }),
+    ...(models && { MODEL_CATALOG: 'openrouter' }),
     ...(model && { MODEL_API_KEY: 'synthetic-model', MODEL_NAME: 'sample/text', VISION_MODEL_NAME: 'sample/vision',
       ALLOW_MODEL: 'true' }),
     ...(configured && { BACKLOG_CLIENT_ID: client, BACKLOG_CLIENT_SECRET: secret, SESSION_KEY: 'ab'.repeat(32) }),

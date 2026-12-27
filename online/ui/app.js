@@ -9,9 +9,30 @@ const picker = el('project-picker');
 const workspace = el('workspace');
 const refresh = el('refresh');
 const logout = el('logout');
+const navToggle = el('nav-toggle');
+const draftMenu = el('draft-menu-button').parentElement;
 const sessionEvents = new BroadcastChannel('ticket-session');
 let active, panel, account;
 let signingOut = false, suspended = false;
+
+function setNavigation(open) {
+  document.body.classList.toggle('nav-collapsed', !open);
+  navToggle.setAttribute('aria-expanded', String(open));
+  navToggle.title = open ? '收起侧栏' : '展开侧栏';
+  navToggle.setAttribute('aria-label', navToggle.title);
+}
+navToggle.addEventListener('click', () => setNavigation(navToggle.getAttribute('aria-expanded') !== 'true'));
+document.addEventListener('click', event => {
+  if (!draftMenu.contains(event.target) || event.target.closest('button')) draftMenu.open = false;
+});
+draftMenu.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !draftMenu.open) return;
+  draftMenu.open = false;
+  el('draft-menu-button').focus();
+});
+draftMenu.addEventListener('focusout', event => {
+  if (event.relatedTarget && !draftMenu.contains(event.relatedTarget)) draftMenu.open = false;
+});
 
 function show(title, message = '', key = '') {
   el('project-name').textContent = title;
@@ -20,10 +41,12 @@ function show(title, message = '', key = '') {
   el('login').hidden = true;
 }
 function destroy() {
+  draftMenu.open = false;
   panel?.controller.abort();
   panel = undefined;
 }
 function clearSession() {
+  setNavigation(true);
   suspended = false;
   active?.abort();
   destroy();
@@ -105,10 +128,12 @@ function display(account) {
     const item = document.createElement('button');
     item.type = 'button';
     item.value = id;
-    item.textContent = name;
+    const title = document.createElement('span');
+    title.textContent = name;
+    item.title = name + ' · ' + key;
     const label = document.createElement('small');
     label.textContent = key;
-    item.append(label);
+    item.append(title, label);
     item.addEventListener('click', () => selectProject(id));
     list.append(item);
     picker.add(new Option(name + ' · ' + key, id));
@@ -135,7 +160,9 @@ async function loadSession(resuming = false) {
     const same = account?.partition === partition;
     const id = (same && panel?.id) || preferences(partition).pref('project', '');
     const found = projects.find(p => p.id === id);
-    const preserve = same && found && panel?.editor && account.projects.some(p => p.id === id && p.key === found.key);
+    const preserve = same && found && panel?.editor && account.capabilities.create === data.capabilities.create &&
+      account.capabilities.source === data.capabilities.source && account.capabilities.ai === data.capabilities.ai &&
+      account.projects.some(p => p.id === id && p.key === found.key);
     if (!preserve) destroy();
     account = data;
     if (!projects.length) return unavailable(403);
@@ -150,6 +177,8 @@ async function loadSession(resuming = false) {
     if (panel?.editor && ![401, 403, 404, 409].includes(error.status)) {
       // Keep the sole unsaved copy hidden until the same identity is verified again.
       suspended = true;
+      setNavigation(true);
+      panel.editor.suspend?.();
       el('projects').hidden = true;
       el('user').textContent = '';
       show('暂时无法确认登录状态', '草稿已暂时隐藏。请在网络恢复后刷新权限。');
@@ -182,6 +211,8 @@ async function signOut() {
     show('退出未完成', '请检查网络，然后重试退出。');
     workspace.setAttribute('aria-busy', 'false');
     logout.textContent = '重试退出';
+    logout.title = '重试退出';
+    logout.setAttribute('aria-label', logout.title);
     logout.disabled = false;
   }
 }
@@ -195,6 +226,7 @@ window.addEventListener('pagehide', clearSession);
 document.addEventListener('visibilitychange', () => {
   if (signingOut) return;
   if (document.hidden) {
+    draftMenu.open = false;
     document.body.classList.add('checking-session');
     void flush();
   } else loadSession(true);

@@ -38,3 +38,12 @@ export function categorySummary(summary, category, previousCategory) {
   }
   return category ? `【${category}】${summary}` : summary;
 }
+
+export function titleCategoryWarning(summary, category) {
+  const opposite = { frontend: 'backend', backend: 'frontend' }[category?.toLowerCase()];
+  if (!opposite) return;
+  const prefix = /^\s*(?:【[^】\r\n]+】\s*)+/.exec(summary)?.[0] || '';
+  for (const [, label] of prefix.matchAll(/【([^】]+)】/g)) {
+    if (label.trim().toLowerCase() === opposite) return `已选分类为 ${category}，标题还标有【${label}】。请核对负责方。`;
+  }
+}

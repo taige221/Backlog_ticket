@@ -8,11 +8,15 @@ const ivLength = 12;
 const tagLength = 128;
 const now = () => Math.floor(Date.now() / 1000);
 export const stateLifetime = 600;
-export const sessionLifetime = 3600;
+export const sessionLifetime = 8 * 3600;
+export const tokenType = 'ticket-backlog-tokens';
 export const pendingType = 'ticket-pending';
 export const pendingLifetime = 60;
+export const receiptType = 'ticket-receipt';
+export const receiptLifetime = 600;
 const lifetimes = new Map([
   [stateCookie, stateLifetime], [pendingType, pendingLifetime], [sessionCookie, sessionLifetime],
+  [tokenType, sessionLifetime], [receiptType, receiptLifetime],
 ]);
 
 // Cache only the imported deployment key. Never share a request's identity, cookie, or grants.
@@ -27,11 +31,13 @@ async function key(env) {
   return key;
 }
 
-function params(env, type, iv) {
+function params(env, type, iv, binding) {
   if (!lifetimes.has(type)) throw new Error('Invalid cookie type');
+  if (type === tokenType && !binding) throw new Error('Missing session binding');
   // Authenticate the context without serializing it into every cookie.
   const additionalData = encoder.encode(JSON.stringify([
     version, type, env.TICKET_ENV, env.PUBLIC_ORIGIN, env.BACKLOG_ORIGIN, env.BACKLOG_CLIENT_ID,
+    ...(type === tokenType ? [binding] : []),
   ]));
   return { name: 'AES-GCM', iv, additionalData, tagLength };
 }
@@ -41,29 +47,29 @@ export async function digest(value) {
   return base64url.encode(new Uint8Array(bytes));
 }
 
-export async function seal(env, type, claims, expires) {
+export async function seal(env, type, claims, expires, binding) {
   const iat = now();
   if (!Number.isSafeInteger(expires) || expires <= iat || expires - iat > lifetimes.get(type)) {
     throw new Error('Invalid cookie lifetime');
   }
   const iv = crypto.getRandomValues(new Uint8Array(ivLength));
   const data = encoder.encode(JSON.stringify({ ...claims, iat, exp: expires }));
-  const encrypted = await crypto.subtle.encrypt(params(env, type, iv), await key(env), data);
+  const encrypted = await crypto.subtle.encrypt(params(env, type, iv, binding), await key(env), data);
   const bytes = new Uint8Array(ivLength + encrypted.byteLength);
   bytes.set(iv);
   bytes.set(new Uint8Array(encrypted), ivLength);
   const value = version + '.' + base64url.encode(bytes);
-  if (value.length > 3960) throw new Error('Session too large');
+  if (value.length > (type === tokenType ? 12000 : 3960)) throw new Error('Session too large');
   return value;
 }
 
-export async function open(env, type, value) {
-  if (!value || value.length > 3960 || !value.startsWith(version + '.')) return null;
+export async function open(env, type, value, binding) {
+  if (!value || value.length > (type === tokenType ? 12000 : 3960) || !value.startsWith(version + '.')) return null;
   try {
     const encoded = value.slice(version.length + 1);
     const bytes = base64url.decode(encoded);
     if (bytes.length <= ivLength + tagLength / 8 || base64url.encode(bytes) !== encoded) return null;
-    const data = await crypto.subtle.decrypt(params(env, type, bytes.subarray(0, ivLength)),
+    const data = await crypto.subtle.decrypt(params(env, type, bytes.subarray(0, ivLength), binding),
       await key(env), bytes.subarray(ivLength));
     const claims = JSON.parse(decoder.decode(data));
     const { iat, exp } = claims;

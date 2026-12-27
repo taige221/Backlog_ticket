@@ -4,11 +4,17 @@ import { callback, checkRequest, completePath, deny, draftPath, projectPath, rep
 import loginHtml from '../ui/login.html';
 import loginCss from '../ui/login.css';
 import html from '../ui/index.html';
-import css from '../ui/style.css';
+import editorCss from '../ui/style.css';
+import shotCss from '../../src/core/screenshot-tools.css';
+import reviewCss from '../../src/core/draft-review.css';
+const css = [editorCss, shotCss, reviewCss].join('\n');
 import js from '../ui/app.js?text';
 import readers from 'document-readers';
 
 import { partition, capabilities, handleDraft } from './workbench.js';
+import { sweepInvestigations } from './investigation.js';
+import { sweepSubmissions } from './submission.js';
+import { withCatalog, refreshCatalog } from './model-catalog.js';
 const messages = {
   '/': '请使用公司 Backlog 账号登录。',
   '/login/denied': '未完成授权或没有可访问的项目。请确认账号及项目权限。',
@@ -24,6 +30,9 @@ function login(ready, page = '/') {
 }
 
 export default {
+  async scheduled(_event, env) {
+    await Promise.all([sweepInvestigations(env.DB), sweepSubmissions(env.DB), refreshCatalog(env)]);
+  },
   async fetch(req, env) {
     const rejected = checkRequest(req, env.PUBLIC_ORIGIN);
     if (rejected) return rejected;
@@ -54,9 +63,10 @@ export default {
         case '/': return reply(html, 200, 'text/html');
         case '/app.js': return reply(js, 200, 'text/javascript');
         case '/style.css': return reply(css, 200, 'text/css');
-        case '/api/session': return reply({ ...member, environment: env.TICKET_ENV, partition: await partition(env, user), capabilities: capabilities(env) });
+        case '/api/session': return reply({ ...member, environment: env.TICKET_ENV, partition: await partition(env, user),
+          capabilities: capabilities(await withCatalog(env, true)) });
         case '/api/projects': return reply({ projects: member.projects });
-        default: return id ? reply({ project: member.projects[0], capabilities: capabilities(env) }) : deny(404);
+        default: return id ? reply({ project: member.projects[0], capabilities: capabilities(await withCatalog(env)) }) : deny(404);
       }
     } catch (error) {
       if (error instanceof Unauthorized) {
@@ -67,7 +77,7 @@ export default {
         }
       }
       if (error instanceof Forbidden) return deny();
-      return deny([400, 413, 429, 502, 504].includes(error.status) ? error.status : 503);
+      return deny([400, 403, 413, 429, 502, 504].includes(error.status) ? error.status : 503);
     }
   },
 };

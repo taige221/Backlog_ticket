@@ -10,7 +10,7 @@ const ticket = () => ({ job: uuid(), action: 'generate' });
 const post = (operation, body, options = {}) => f.request(base + operation, options.session ?? cookie, {
   method:'POST', body:JSON.stringify(body), headers: {
     Origin: origin, 'Content-Type':'application/json', 'X-Ticket-Action':'draft',
-    'X-Ticket-Partition': partition, ...options.headers,
+    'X-Ticket-Partition': partition, ...(!options.legacy && { 'X-Ticket-Client': '3' }), ...options.headers,
   },
 });
 before(async () => {
@@ -49,13 +49,30 @@ test('P2 cannot accept cross-site writes, unknown paths or forged account select
   for (const headers of [{Origin:'https://other.test'},{'X-Ticket-Action':'no'},{'Content-Type':'text/plain'},
     {'Sec-Fetch-Site':'cross-site'}]) assert.equal((await post('queue',ticket(),{headers})).status,403);
   assert.equal((await f.request(base+'queue',cookie)).status,405);
-  assert.equal((await post('create',{})).status,405);
   assert.equal((await post('source',{})).status,405);
   assert.equal(f.provider.calls.length,before);
+  assert.equal((await post('create',{})).status,403); // disabled by default
   assert.equal((await post('queue',ticket(),{headers:{'X-Ticket-Partition':other}})).status,409);
   assert.equal((await post('reference',{input:'x'.repeat(2049)})).status,413);
   assert.equal((await post('queue',ticket(),{session:second})).status,403);
   assert.equal(f.provider.modelCalls.length,0);
+});
+
+test('old tabs cannot spend an existing slot or send cached draft data after a client upgrade', async () => {
+  const before = f.provider.modelCalls.length;
+  const legacy = { legacy: true, headers: { 'X-Ticket-Editor': '1' } };
+  for (const action of ['generate', 'analyze']) {
+    const slot = { job: uuid(), action };
+    assert.equal((await post('queue', slot, legacy)).status, 412);
+    assert.equal((await post('queue', slot, { headers: { 'X-Ticket-Client': '2' } })).status, 412);
+    assert.equal((await post('queue', slot)).status, 200);
+    assert.equal((await post(action, { job: slot.job, input: { ...input, request: '内部追问' } }, legacy)).status, 412);
+    assert.equal((await post('cancel', slot, legacy)).status, 200);
+  }
+  for (const op of ['start', 'step']) {
+    assert.equal((await post('investigate', { op, id: uuid() }, legacy)).status, 412);
+  }
+  assert.equal(f.provider.modelCalls.length, before);
 });
 
 test('only an authorized queue claim sends the validated body once, never persisted in D1', async () => {
@@ -88,7 +105,7 @@ test('P2 fails closed without a provider key, while manual drafts and fields sta
   const auth=await off.login();
   const session=await (await off.request('/api/session',auth)).json();
   assert.deepEqual(session.capabilities,{draft:true,source:false,create:false,ai:false,vision:false,models:[]});
-  const headers={'X-Ticket-Partition':session.partition, Origin:origin,'X-Ticket-Action':'draft','Content-Type':'application/json'};
+  const headers={'X-Ticket-Partition':session.partition, 'X-Ticket-Client':'3', Origin:origin,'X-Ticket-Action':'draft','Content-Type':'application/json'};
   assert.equal((await off.request(base+'fields',auth,{headers})).status,200);
   assert.equal((await off.request(base+'queue',auth,{method:'POST',headers,body:JSON.stringify(ticket())})).status,503);
   assert.equal(off.provider.modelCalls.length,0);
@@ -129,7 +146,7 @@ test('large image requests remain bounded and invalid base64 cannot spend the re
   assert.equal((await result.json()).text, '点击导出后只有表头。');
 });
 
-test('only the editor opts into local wording checks, while old tabs still receive fully validated drafts', async () => {
+test('only the editor opts into local wording checks, other current clients receive fully validated drafts', async () => {
   const { editorDraft } = await import('../../src/core/editor-draft.js');
   const body = { ...input, template: '## 现象\n## 预期' };
   const { input: prepared, finish } = editorDraft(body);
@@ -149,6 +166,27 @@ test('only the editor opts into local wording checks, while old tabs still recei
         assert.deepEqual(wire, candidate);
         assert.throws(() => finish(wire));
       } else assert.equal(result.status, 502);
+    }
+  } finally { f.provider.overrides.delete('model'); }
+});
+
+test('failed generations expose a reason without disclosing private replies or replaying them', async () => {
+  const cases = [
+    [() => Response.json({ choices: [{ finish_reason: 'length', message: { content: 'private reply' } }] }), 'truncated'],
+    [() => Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'private reply' } }] }), 'draft_format'],
+    [() => Response.json({ error: { message: 'private error' } }), 'upstream'],
+  ];
+  try {
+    for (const [respond, failure] of cases) {
+      f.provider.overrides.set('model', respond);
+      const slot = ticket(), before = f.provider.modelCalls.length;
+      assert.equal((await post('queue', slot)).status, 200);
+      const res = await post('generate', { job: slot.job, input: { ...input, ordinary: true } },
+        { headers: { 'X-Ticket-Editor': '1' } });
+      assert.equal(res.status, 502);
+      assert.deepEqual(await res.json(), { failure });
+      assert.equal(f.provider.modelCalls.length, before + 1);
+      assert.equal(f.provider.modelCalls.at(-1).response_format, undefined);
     }
   } finally { f.provider.overrides.delete('model'); }
 });

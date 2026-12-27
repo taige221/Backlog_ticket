@@ -4,6 +4,7 @@ export const maxRelatedLength = 8192;
 
 const maxImage = 10 * 1024 * 1024;
 const maxText = 128 * 1024;
+export const localText = name => /\.(?:md|txt)$/i.test(name);
 
 export function availableAttachmentName(name, attachments) {
   const key = value => value.trim().normalize('NFC').toLowerCase();

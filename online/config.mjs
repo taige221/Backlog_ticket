@@ -15,7 +15,8 @@ export function configs(stage, config, other) {
   if (typeof origin !== 'string' || !/^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(origin) ||
       (origin.endsWith('.pages.dev') && origin !== 'https://' + project + '.pages.dev')) throw new Error('Invalid canonical origin');
   if (!backlogSite.test(backlogOrigin)) throw new Error('Invalid Backlog space');
-  if (Object.keys(config).some(k => !['project', 'origin', 'databaseId', 'environment', 'backlogOrigin'].includes(k))) {
+  if (config.modelCatalog !== undefined && config.modelCatalog !== 'openrouter') throw new Error('Invalid model catalog');
+  if (Object.keys(config).some(k => !['project', 'origin', 'databaseId', 'environment', 'backlogOrigin', 'modelCatalog'].includes(k))) {
     throw new Error('Unexpected setting. Configure credentials with Worker secrets only');
   }
   if (other && (other.environment === stage || other.project === project || other.origin === origin ||
@@ -24,7 +25,9 @@ export function configs(stage, config, other) {
     worker: {
       name: project, main: 'bundle/index.js', compatibility_date: date, compatibility_flags: ['fetch_redirect_error'],
       workers_dev: false, preview_urls: false, no_bundle: true,
-      vars: { PUBLIC_ORIGIN: origin, TICKET_ENV: stage, BACKLOG_ORIGIN: backlogOrigin },
+      triggers: { crons: ['*/15 * * * *'] },
+      vars: { PUBLIC_ORIGIN: origin, TICKET_ENV: stage, BACKLOG_ORIGIN: backlogOrigin,
+        ...(config.modelCatalog && { MODEL_CATALOG: config.modelCatalog }) },
       d1_databases: [{ binding: 'DB', database_name: project, database_id: databaseId, migrations_dir: 'migrations' }],
     },
     pages: {

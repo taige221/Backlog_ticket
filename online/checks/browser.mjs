@@ -1,130 +1,42 @@
-// Local, synthetic HTTPS only. No saved login, remote Backlog, model credentials or persistent browser profile.
 import { readFile } from 'node:fs/promises';
-import { chromium } from 'playwright';
-import { execFileSync } from 'node:child_process';
-import https from 'node:https';
 import assert from 'node:assert/strict';
-import { fixture, origin as TARGET_URL, backlog } from './fixture.mjs';
+import { origin as TARGET_URL, backlog } from './fixture.mjs';
+import { withBrowser } from './browser-fixture.mjs';
 
-const pem = execFileSync(
-  'openssl',
-  [
-    'req',
-    '-x509',
-    '-newkey',
-    'rsa:2048',
-    '-nodes',
-    '-keyout',
-    '-',
-    '-out',
-    '-',
-    '-days',
-    '1',
-    '-subj',
-    '/CN=fixture.invalid',
-  ],
-  { stdio: ['ignore', 'pipe', 'pipe'] },
-);
-const f = await fixture({ model: true });
-for (const u of f.provider.users.values())
-  for (const project of u.projects) project.textFormattingRule = 'markdown';
-let identity = 1;
-const errors = [];
-const server = https.createServer({ key: pem, cert: pem }, async (req, res) => {
-  try {
-    const u = new URL(req.url, 'https://' + req.headers.host);
-    if (u.origin === backlog && u.pathname === '/favicon.ico') return res.writeHead(204).end();
-    if (u.origin === backlog && u.pathname === '/OAuth2AccessRequest.action') {
-      assert.equal(req.headers.cookie, undefined);
-      assert.equal(req.headers.referer, undefined);
-      const back = new URL(u.searchParams.get('redirect_uri'));
-      assert.equal(back.href, TARGET_URL + '/auth/backlog/callback');
-      back.search = new URLSearchParams({ state: u.searchParams.get('state'), code: 'fixture-code-' + identity });
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      return res.end('<a href="' + back.href.replaceAll('&', '&amp;') + '">Allow test account</a>');
-    }
-    assert.equal(u.origin, TARGET_URL);
-    const headers = {};
-    for (const name of [
-      'origin',
-      'sec-fetch-site',
-      'x-ticket-logout',
-      'x-ticket-action',
-      'x-ticket-partition',
-      'x-ticket-editor',
-      'content-type',
-    ])
-      if (req.headers[name]) headers[name] = req.headers[name];
-    const chunks = [];
-    for await (const part of req) chunks.push(part);
-    const body = chunks.length ? Buffer.concat(chunks).toString('utf8') : undefined;
-    const r = await f.request(req.url, req.headers.cookie, { method: req.method, headers, body });
-    const out = Object.fromEntries(r.headers);
-    if (r.headers.has('set-cookie')) out['set-cookie'] = r.headers.getSetCookie();
-    res.writeHead(r.status, out);
-    res.end(Buffer.from(await r.arrayBuffer()));
-  } catch (e) {
-    errors.push(e.message);
-    res.writeHead(500).end();
-  }
-});
-await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-const address = '127.0.0.1:' + server.address().port;
-let browser;
-try {
-  browser = await chromium.launch({
-    headless: true,
-    args: [
-      '--no-proxy-server',
-      '--host-resolver-rules=MAP ' +
-        new URL(TARGET_URL).host +
-        ' ' +
-        address +
-        ', MAP ' +
-        new URL(backlog).host +
-        ' ' +
-        address +
-        ', MAP * ~NOTFOUND',
-    ],
-  });
-  const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1350, height: 800 } });
-  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: TARGET_URL });
-  const p = await ctx.newPage();
-  p.setDefaultTimeout(7000);
-  p.on('pageerror', (e) => errors.push(e.message));
-  const L = (id) => p.locator('#' + id),
-    val = (id) => L(id).inputValue();
-  const ready = async () => {
-    await L('editor').waitFor({ state: 'visible' });
-    await p.waitForFunction(() => !document.querySelector('#editor').getAttribute('aria-busy')?.includes('true'));
-  };
-  const saved = async () => {
-    await p.waitForFunction(() => document.querySelector('#save-state').textContent === '已保存到本机');
-    await ready();
-  };
-  const login = async () => {
-    await p.locator('.login-action').click();
-    await p.getByText('Allow test account').click();
-    await ready();
-  };
-  const layout = async () =>
-    assert.equal(await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-  const go = async (id) => {
-    await L(id).click();
-    await ready();
-  };
-  await p.goto(TARGET_URL);
-  await login();
+await withBrowser({}, async ({ f, ctx, p, L, val, ready, saved, login, layout, go }) => {
   await layout();
   assert.equal(await L('project-name').textContent(), '票据管理');
   assert.equal(await L('issue-type').locator('option').count(), 2);
   assert.equal(await p.locator('[id*=submit],[id*=create]').count(), 0);
+  assert.equal(await L('notify-user').count(), 0);
+  assert.equal(await p.getByRole('button', { name: '复制正文', exact: true }).count(), 1);
+  for (const id of ['request', 'generate', 'draft-title', 'draft-body', 'copy-body']) {
+    const rect = await L(id).boundingBox();
+    assert.ok(rect && rect.y >= 0 && rect.y + rect.height <= p.viewportSize().height, id + ' should fit on a laptop');
+  }
+  await go('nav-toggle');
+  assert.equal(await L('nav-toggle').getAttribute('aria-expanded'), 'false');
+  await layout();
+  await go('nav-toggle');
+  assert.equal(await L('nav-toggle').getAttribute('aria-expanded'), 'true');
+  await L('draft-menu-button').press('Enter');
+  await L('duplicate').waitFor();
+  await p.keyboard.press('Escape');
+  await L('duplicate').waitFor({ state: 'hidden' });
+  assert.equal(await L('draft-menu-button').evaluate(el => el === document.activeElement), true);
+  console.log('PASS laptop layout, collapsible workspace navigation and keyboard dismissal of draft actions');
   await L('request').fill('导出时只有表头，没有订单记录。');
+  await L('draft-title').fill('手动标题');
+  await go('copy-title');
+  await p.getByText('标题已复制。', { exact: true }).waitFor();
+  assert.equal(await p.evaluate(() => navigator.clipboard.readText()), '手动标题');
+  await go('copy-body');
+  assert.equal(await L('feedback-text').textContent(), '请先填写正文。');
+  assert.equal(await p.evaluate(() => navigator.clipboard.readText()), '手动标题');
   await L('language').selectOption('ja');
   await L('issue-type').selectOption('2');
   await go('apply-template');
   assert.match(await val('draft-body'), /現状/);
-  await L('draft-title').fill('手动标题');
   await L('draft-body').fill('## 导出\n\n<img src=x onerror="alert(1)">\n\n![image][example.png]');
   const png = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -146,13 +58,12 @@ try {
   assert.equal(await L('preview').locator('img').count(), 1);
   assert.match(await L('preview').locator('img').getAttribute('src'), /^blob:/);
   assert.equal(await L('preview').locator('img[onerror]').count(), 0);
+  await go('copy-body');
+  await p.getByText('正文已复制。', { exact: true }).waitFor();
+  assert.equal(await p.evaluate(() => navigator.clipboard.readText()), await val('draft-body'));
   await go('source-view');
   await go('save-version');
   await saved();
-  await go('copy-all');
-  const copied = await p.evaluate(() => navigator.clipboard.readText());
-  assert.match(copied, /手动标题/);
-  assert.match(copied, /## 导出/);
   assert.equal(f.provider.modelCalls.length, 0);
   await p.reload();
   await ready();
@@ -217,6 +128,28 @@ try {
   await L('issue-type').selectOption('1');
   await L('language').selectOption('zh-CN');
   await L('file-input').setInputFiles({ name: 'example.png', mimeType: 'image/png', buffer: png });
+  await L('files').locator('li').first().waitFor();
+  // The model selector is below the fold with both linked tickets and a screenshot.
+  for (const [width, height] of [[1470, 755], [1024, 620], [1220, 360]]) {
+    await p.setViewportSize({ width, height });
+    const scroll = await p.evaluate(() => {
+      const root = document.scrollingElement;
+      const sources = document.querySelector('#sources'), ticket = document.querySelector('#ticket');
+      sources.scrollTop = ticket.scrollTop = 0;
+      const overflow = root.scrollHeight - root.clientHeight;
+      sources.scrollTop = sources.scrollHeight;
+      const independent = sources.scrollTop > 0 && ticket.scrollTop === 0;
+      ticket.scrollTop = ticket.scrollHeight;
+      const visible = ['#generate', '#copy-body'].every(selector => {
+        const box = document.querySelector(selector).getBoundingClientRect();
+        return box.top >= sources.getBoundingClientRect().top && box.bottom <= innerHeight;
+      });
+      return { overflow, independent, visible, scrollY };
+    });
+    assert.deepEqual(scroll, { overflow: 0, independent: true, visible: true, scrollY: 0 }, width + '×' + height);
+  }
+  await p.setViewportSize({ width: 1350, height: 800 });
+  console.log('PASS desktop panes scroll independently without moving the page or clipping actions');
   await p.evaluate(() => {
     const timeout = AbortSignal.timeout;
     const deadlines = [];
@@ -246,8 +179,10 @@ try {
   await L('draft-title').fill('从第一版分支');
   await go('save-version');
   assert.match(await L('version').textContent(), /源自 v1/);
+  await go('draft-menu-button');
   await go('duplicate');
   assert.equal(await L('draft-count').textContent(), '3');
+  await go('draft-menu-button');
   p.once('dialog', (d) => d.accept());
   await go('remove-draft');
   await p.waitForFunction(() => document.querySelector('#draft-count').textContent === '2');
@@ -265,14 +200,34 @@ try {
   await L('request').fill('手机宽度测试');
   await go('append-request');
   assert.match(await val('draft-body'), /手机宽度/);
+  await p.locator('[data-view="ticket"]').click();
+  assert.equal(await L('draft-body').isVisible(), true);
+  assert.equal(await L('request').isVisible(), false);
+  assert.equal(await L('environment').isVisible(), true);
+  const longTitle = '导出 CSV 时需要保留全部已选记录和当前筛选条件下的排序';
+  await L('draft-title').fill(longTitle);
+  await go('preview-view');
+  assert.equal(await L('title-preview').textContent(), longTitle);
+  assert.ok(await L('title-preview').evaluate(el =>
+    el.clientHeight > 1.5 * parseFloat(getComputedStyle(el).lineHeight) && el.scrollWidth <= el.clientWidth));
+  await L('draft-title').click();
+  assert.equal(await L('draft-title').evaluate(el => el === document.activeElement), true);
+  await L('draft-title').selectText();
+  await p.keyboard.insertText(longTitle + '规则');
+  await L('draft-title').blur();
+  assert.equal(await L('title-preview').textContent(), longTitle + '规则');
+  await go('source-view');
+  await p.locator('[data-view="sources"]').click();
+  assert.equal(await val('request'), '手机宽度测试');
+  assert.equal(await L('request').isVisible(), true);
+  assert.equal(await L('draft-body').isVisible(), false);
   await layout();
   await saved();
   await p.setViewportSize({ width: 1350, height: 800 });
   await layout();
   await L('logout').click();
   await p.locator('.login-action').waitFor();
-  identity = 2;
-  await login();
+  await login(2);
   assert.equal(await L('user').textContent(), '第二成员');
   assert.equal(await L('draft-count').textContent(), '0');
   assert.deepEqual(await p.evaluate(() => [document.cookie, JSON.stringify(localStorage).includes('手机宽度')]), [
@@ -281,7 +236,6 @@ try {
   ]);
   await L('logout').click();
   await p.locator('.login-action').waitFor();
-  identity = 1;
   await login();
   assert.equal(await val('draft-body'), '手机宽度测试');
   console.log('PASS mobile layout, project isolation, user isolation and re-login');
@@ -318,6 +272,7 @@ try {
   await L('draft-title').fill('冲突编辑');
   await L('save-error').waitFor();
   assert.match(await L('save-error').textContent(), /其他标签/);
+  await go('draft-menu-button');
   await go('duplicate');
   await saved();
   assert.equal(await val('draft-title'), '冲突编辑');
@@ -378,7 +333,7 @@ try {
   await L('mode').selectOption('draft');
   await L('request').fill('拟稿结果检查');
   await go('generate');
-  await p.getByText(/模型未返回有效/).waitFor();
+  await p.getByText(/未通过模板或文案检查/).waitFor();
   assert.equal(await val('draft-title'), oldTitle);
   assert.equal(await val('draft-body'), oldBody);
   assert.equal(f.provider.modelCalls.length, 4);
@@ -394,7 +349,9 @@ try {
   await saved();
   const lastInput = () => JSON.parse(f.provider.modelCalls.at(-1).messages[1].content[0].text);
   assert.equal(f.provider.modelCalls.length, 5, await L('feedback-text').textContent());
-  assert.match(lastInput().report, /前端配合/);
+  assert.match(lastInput().report, /配合工单/);
+  assert.doesNotMatch(lastInput().report, /前端|后端/);
+  assert.deepEqual(lastInput().categoryOptions, ['导出']);
   assert.deepEqual(lastInput().references.issues.map(issue => issue.key), ['A-42', 'A-43']);
   const loaded = reads();
   await L('reuse').check();
@@ -403,8 +360,8 @@ try {
   await saved();
   assert.equal(f.provider.modelCalls.length, 6);
   assert.deepEqual(lastInput().references, sent.references);
-  assert.equal(reads(), loaded);
-  console.log('PASS direct generation from a batch and explicit reuse without fetching again');
+  assert.equal(reads(), loaded + 2, '重用两个来源时先核对最新版本');
+  console.log('PASS direct generation from a batch and refresh on explicit reuse');
 
   const sourceRequests = [];
   const text = '下载链接有效期为 10 分钟';
@@ -724,9 +681,50 @@ try {
   await ready();
   assert.equal(await p.locator('.doc-preview').count(), 0);
   console.log('PASS PDF text, scanned page, XLSX chart and image, consent, provenance and preview isolation');
-  assert.deepEqual(errors, []);
-} finally {
-  await browser?.close();
-  server.close();
-  await f.mf.dispose();
-}
+});
+
+// Exercise the create-enabled editor independently of write access to Backlog.
+await withBrowser({}, async ({ f, p, L, go, ready, saved }) => {
+  const session = await p.evaluate(async () => (await fetch('/api/session')).json());
+  session.capabilities.create = true;
+  await p.route(TARGET_URL + '/api/session', route => route.fulfill({ json: session }));
+  const category = '手続き設定変更（表示）', assignee = '开发部 佐藤 真理子';
+  f.provider.overrides.set('categories', () => Response.json([{ id: 5, name: category }]));
+  f.provider.overrides.set('users', () => Response.json([
+    { id: 1, name: assignee }, { id: 2, name: '设计同事' }, { id: 3, name: '测试同事' },
+  ]));
+  await p.reload();
+  await ready();
+  await L('category').selectOption('5');
+  await L('assignee').selectOption('1');
+  await L('notify-user').selectOption('2');
+  await L('notify-user').selectOption('3');
+  await saved();
+  await p.reload();
+  await ready();
+  assert.equal(await L('submission-options').evaluate(el => el.open), false);
+  assert.equal(await L('notify-user').isVisible(), true);
+  assert.equal(await L('notify-user').locator('option[value="2"]').count(), 0);
+  await p.getByRole('button', { name: '移除通知对象 设计同事' }).click();
+  assert.deepEqual(await L('notify-users').locator('button').allTextContents(), ['测试同事 ×']);
+  await p.setViewportSize({ width: 1024, height: 768 });
+  for (const rows of [2, 1]) {
+    if (rows === 1) await go('nav-toggle');
+    const typeBox = await L('issue-type').boundingBox();
+    const categoryBox = await L('category').boundingBox();
+    assert.equal(categoryBox.y > typeBox.y, rows === 2);
+    for (const [id, text] of [['category', category], ['assignee', assignee]]) {
+      assert.equal(await L(id).getAttribute('title'), text);
+      const fits = await L(id).evaluate(select => {
+        const style = getComputedStyle(select);
+        const available = select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        const ctx = document.createElement('canvas').getContext('2d');
+        ctx.font = [style.fontWeight, style.fontSize, style.fontFamily].join(' ');
+        return ctx.measureText(select.selectedOptions[0].text).width <= available + 2;
+      });
+      assert.ok(fits, id + ' should show its full value with ' + rows + ' metadata rows');
+    }
+  }
+  await saved();
+  console.log('PASS notification selection, draft restore and desktop metadata with the sidebar open and collapsed');
+});

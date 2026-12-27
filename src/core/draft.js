@@ -1,3 +1,4 @@
+import { reviewRows } from './evidence.js';
 import { ticketLanguages, ticketLanguage, httpUrl, projectKey, validCategoryName, categorySummary } from './fields.js';
 import { maxComments, maxRelatedIssues, sourceIssues } from './references.js';
 import { codeLayout, bodyHeadings } from './templates.js';
@@ -52,7 +53,8 @@ export function validateDraft(value) {
         items.reduce((total, item) => total + (item.comments?.length || 0), 0) > maxComments) {
       throw new Error('关联工单评论格式无效');
     }
-    if (sourceFiles != null && (!Array.isArray(sourceFiles) || sourceFiles.length > 5 ||
+    if (sourceFiles != null && (!Array.isArray(sourceFiles) || sourceFiles.length > 15 ||
+        sourceFiles.filter(file => file?.image).length > 10 || sourceFiles.filter(file => !file?.image).length > 5 ||
         sourceFiles.some(file => !items.some(item => item.key === file?.key) ||
           !Number.isSafeInteger(file.id) || file.id <= 0 || typeof file.image !== 'boolean' ||
           typeof file.name !== 'string' || !file.name.trim() || file.name.length > 255 || /[\\/\x00-\x1f\x7f]/.test(file.name) ||
@@ -144,12 +146,15 @@ function draftBody(parts, format, preserveProse) {
   return output.join('\n\n');
 }
 
-export function parseModelDraft(text, format, { preserveProse = false } = {}) {
+export function parseModelDraft(text, format, { preserveProse = false, categoryOptions } = {}) {
   const cleaned = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   try {
     const value = JSON.parse(cleaned);
     if (typeof value.summary !== 'string' || !Array.isArray(value.unknowns) || value.unknowns.some(item => typeof item !== 'string')) throw new Error();
-    return { summary: value.summary, description: draftBody(value.description, format, preserveProse), unknowns: value.unknowns };
+    const review = reviewRows(value.review);
+    return { summary: value.summary, description: draftBody(value.description, format, preserveProse),
+      unknowns: value.unknowns, ...(review.length && { review }),
+      ...(categoryOptions?.includes(value.category) && { category: value.category }) };
   } catch { throw new Error('模型未返回有效草稿 JSON（summary、description、unknowns），未保存草稿'); }
 }
 

@@ -69,6 +69,32 @@ test('validation occurs before spending a model slot, and preparing a request ne
   assert.equal(provider.calls.length, 1);
 });
 
+test('chat and summaries accept only bounded conversation records and return only public text', async () => {
+  const messages = [{ role: 'user', text: '', images: [{ name: 'a.png', text: '打印内容为空' }] },
+    { role: 'assistant', text: '哪个浏览器？' }, { role: 'user', text: 'Chrome' }];
+  const provider = mock({ text: '  打印文件内容为空。  ', private: 'PRIVATE' });
+  for (const mode of ['chat', 'summary']) {
+    assert.deepEqual(await generate(env, { mode, messages }, provider), { text: '打印文件内容为空。' });
+    const { body } = provider.calls.at(-1);
+    assert.equal(body.tools, undefined);
+    assert.equal(body.model, env.MODEL_NAME);
+    assert.deepEqual(body.messages.map(m => m.role), ['system', 'user']);
+    assert.deepEqual(JSON.parse(body.messages[1].content[0].text), { messages });
+    assert.equal(body.messages[0].content.includes('总结对话'), mode === 'summary');
+  }
+  for (const patch of [{ messages: [] }, { messages: messages.slice(0, 2) }, { model: 'unknown' },
+    { messages: [{ role: 'system', text: 'test' }] }, { messages: [{ ...messages[0], tools: [] }] },
+    { messages: [{ ...messages[0], images: [image] }] }, { messages: [messages[0], messages[0]] },
+    { messages: [{ role: 'user', text: '   ' }] }, { tools: [] }]) {
+    assert.throws(() => prepareGenerate(env, { mode: 'chat', messages, ...patch }, provider), status(400));
+  }
+  assert.throws(() => prepareGenerate(env, { mode: 'summary', messages: Array(121).fill(messages[2]) }, provider), status(413));
+  assert.throws(() => prepareGenerate(env, { mode: 'chat', messages: [{ role: 'user', text: 'x'.repeat(12001) }] }, provider), status(413));
+  assert.equal(provider.calls.length, 2);
+  await assert.rejects(generate(env, { mode: 'chat', messages }, mock(draft)),
+    error => error.status === 502 && error.modelFailure === 'conversation_format');
+});
+
 test('draft requests use only the pinned model, shared writing rules, category and template, with no tools or raw output', async () => {
   const provider = mock({ ...draft, summary: '【QA】打印空白 /Frontend名/Backend名',
     description: ['## 現象', { orderedSteps: ['打印', '打开文件'] }, '## 期待\n显示内容'],
@@ -93,6 +119,70 @@ test('draft requests use only the pinned model, shared writing rules, category a
   assert.equal(data.template.summary, '【QA】印刷');
   assert.equal(data.template.description, '## 現象\n## 期待');
   assert.equal(data.source, '源码未读取');
+});
+
+test('ordinary drafting and edits compare open questions with the supplied facts', async () => {
+  const request = '已确认打印预览空白，实际打印正常。';
+  const previous = { summary: draft.summary, description: '## 现象\n预览空白。\n\n### 待确认\n实际打印是否正常？' };
+  const images = [{ name: 'preview.png', text: '预览空白。', note: '当前现象' }];
+  for (const options of [{ ordinary: true, reference: issue, images }, { mode: 'revise', previous }]) {
+    const description = options.previous ? '## 现象\n' + request + '\n\n### 待确认\n本次无待确认事项。' : request;
+    const provider = mock({ ...draft, description });
+    const result = await generate(env, { ...input, request, ...options }, provider);
+    assert.equal(result.description, description);
+    assert.deepEqual(result.unknowns, []);
+    const [system, user] = provider.calls[0].body.messages;
+    assert.match(system.content, /用户已确认的现状或已指定的目标不得在正文、unknowns 或 review 中重复追问/);
+    assert.match(system.content, /推测、旧稿推断和建议方案不算已确认/);
+    assert.match(system.content, /删去已答问题.*不在清单中的自增小节/);
+    assert.doesNotMatch(system.content, /正文明确询问这是期望示例|是否已合并、部署待确认/);
+    assert.ok(JSON.parse(user.content[0].text).report.includes(request));
+  }
+});
+
+test('revision can reorganize optional sections while preserving template headings and translation structure', async () => {
+  const template = '## 现状\n## 期望';
+  const previous = { summary: '导出', description: '## 现状\n导出为空。\n\n### 待确认\n哪些行？\n\n## 期望\n导出列表。' };
+  const edited = { ...draft, description: '## 现状\n导出为空。\n\n## 期望\n导出选中行。\n\n### 建议\n按选择范围生成。' };
+  const change = { ...input, previous, template, mode: 'revise', request: '已确认只导出选中行，删除待确认小节。' };
+  const flexible = mock(edited);
+  assert.deepEqual(await generate(env, change, flexible), edited);
+  const headings = provider => JSON.parse(provider.calls[0].body.messages[1].content[0].text).requiredHeadings;
+  assert.deepEqual(headings(flexible), ['## 现状', '## 期望']);
+  const fixed = mock(edited);
+  await assert.rejects(generate(env, { ...change, template: '## 现状\n### 待确认\n## 期望' }, fixed), status(502));
+  assert.deepEqual(headings(fixed), ['## 现状', '### 待确认', '## 期望']);
+  await assert.rejects(generate(env, change, mock(draft)), status(502));
+  await assert.rejects(generate(env, { ...change, mode: 'translate' }, mock(edited)), status(502));
+  await assert.rejects(generate(env, { ...change, template: '## 新模板' }, mock(edited)), status(502));
+});
+
+test('project categories are optional metadata, with no extra model call and no fixed team default', async () => {
+  const categoryOptions = ['UI・UX', '調査', '開発支援'];
+  const provider = mock({ ...draft, category: '調査' });
+  const result = await generate(env, { ...input, categoryOptions, request: '', reference: issue }, provider);
+  assert.deepEqual(result, { ...draft, category: '調査' });
+  assert.equal(provider.calls.length, 1);
+  const [system, user] = provider.calls[0].body.messages;
+  const data = JSON.parse(user.content[0].text);
+  assert.deepEqual(data.categoryOptions, categoryOptions);
+  assert.equal(Object.hasOwn(data, 'category'), false);
+  assert.doesNotMatch(data.report, /前端/);
+  const empty = mock({ ...draft, category: '開発支援' });
+  assert.deepEqual(await generate(env, { ...input, categoryOptions: [], request: '', reference: issue }, empty), draft);
+  assert.doesNotMatch(JSON.parse(empty.calls[0].body.messages[1].content[0].text).report, /前端/);
+  assert.match(system.content, /按本票要交付的主要工作/);
+  for (const category of ['frontend', '調査 ', ['調査'], null, undefined, 5]) {
+    assert.deepEqual(await generate(env, { ...input, categoryOptions }, mock({ ...draft, category })), draft);
+  }
+  const other = mock({ ...draft, category: '調査' });
+  const manual = await generate(env, { ...input, categoryOptions, category: 'UI・UX' }, other);
+  assert.deepEqual(manual, { ...draft, summary: '【UI・UX】' + draft.summary });
+  assert.doesNotMatch(other.calls[0].body.messages[1].content[0].text, /categoryOptions/);
+  for (const mode of ['translate', 'title']) {
+    const previous = { summary: draft.summary, description: draft.description };
+    assert.deepEqual(await generate(env, { ...input, mode, previous, categoryOptions }, other), draft);
+  }
 });
 
 test('a reference alone defaults to a frontend ticket and links to the original attachments outside code', async () => {
@@ -162,6 +252,21 @@ test('a title edit keeps the exact body and revisions preserve the active branch
   assert.equal(translated.description, '## 现象\n原文！\n## 期待\n期待する結果');
 });
 
+test('translate old open-question headings but preserve a matching project heading', async () => {
+  const previous = { summary: '日期', description: '## 期待\n保持原规则。\n\n### 待确认\n保存时校验吗？' };
+  for (const [language, heading] of [['ja', '要確認事項'], ['en', 'Open questions']]) {
+    for (const fixed of [false, true]) {
+      const template = fixed ? '## 期待\n\n### 待确认' : '## 期待';
+      const description = fixed ? previous.description : previous.description.replace('待确认', heading);
+      const provider = mock({ ...draft, description });
+      const result = await generate(env, { ...input, mode: 'translate', language, previous, template }, provider);
+      const request = JSON.parse(provider.calls[0].body.messages[1].content[0].text);
+      assert.deepEqual(request.requiredHeadings, ['## 期待', '### ' + (fixed ? '待确认' : heading)]);
+      assert.equal(result.description, description);
+    }
+  }
+});
+
 test('only the selected image reaches the vision model, then only the summary reaches the text model', async () => {
   const provider = mock({ text: '画面显示在库，数量不清晰。', hidden: 'PRIVATE' });
   assert.deepEqual(await analyze(env, image, provider), { text: '画面显示在库，数量不清晰。' });
@@ -192,6 +297,29 @@ test('vision checks JPEG and WebP signatures before forwarding the exact scaled 
     await assert.rejects(analyze(env, { ...image, dataUrl: wrong }, provider), status(400));
     assert.equal(provider.calls.length, 1);
   }
+});
+
+test('ten distinct screenshots and scoped references, including malformed or spoofed model annotations', async () => {
+  const images = Array.from({ length: 10 }, (_, i) => ({ name: 'state-' + i + '.png', text: '校验状态 ' + i }));
+  const provider = mock({ ...draft, review: [
+    { anchor: draft.description, ids: ['image:state-0.png', 'image:state-0.png', 'image:no.png'], decision: { kind: 'keep' } },
+    { anchor: draft.description, ids: ['https://untrusted.invalid/'] },
+  ] });
+  const result = await generate(env, { ...input, images }, provider);
+  assert.deepEqual(result.review, [{ anchor: draft.description, ids: ['image:state-0.png'] }]);
+  const data = JSON.parse(provider.calls[0].body.messages[1].content[0].text);
+  assert.equal(data.evidence.length, 10);
+  for (const change of [
+    { images: [...images, { name: 'too-many.png', text: 'x' }] },
+    { images: [{ ...images[0], note: 'x'.repeat(501) }] },
+    { images: [{ ...images[0], group: 'x'.repeat(81) }] },
+    { images: [{ ...images[0], group: {} }] },
+    { ordinary: 'yes' },
+  ]) await assert.rejects(generate(env, { ...input, ...change }, provider));
+  assert.equal(provider.calls.length, 1);
+  const plain = await generate(env, { ...input, images, ordinary: true }, provider);
+  assert.equal(plain.review, undefined);
+  assert.equal(JSON.parse(provider.calls[1].body.messages[1].content[0].text).evidence, undefined);
 });
 
 test('malformed payloads, unsupported features and excessive inputs are rejected before contacting the provider', async () => {
@@ -231,12 +359,28 @@ test('oversized provider envelopes are rejected even with valid draft or image c
   await assert.rejects(analyze(env, image, oversized({ text: '导出' }, 128 * 1024)), status(502));
 });
 
+test('combined source pictures, document pages and local files share a visual budget without forwarding sizes', async () => {
+  const mib = 1024 * 1024;
+  const images = [{ name: 'one.png', text: '截图文字' }];
+  const provider = mock(draft);
+  for (const visuals of [
+    { sizes: [], pages: 0 }, { sizes: [0], pages: 1 }, { sizes: [1], pages: 6 },
+    { sizes: [1], pages: -1 }, { sizes: [10 * mib, 10 * mib, 1], pages: 0 },
+    { sizes: [1, 1, 1, 1, 1, 1], pages: 5 }, { sizes: [10 * mib + 1], pages: 0 },
+  ]) await assert.rejects(generate(env, { ...input, images, visuals }, provider), status(400));
+  assert.equal(provider.calls.length, 0);
+  await generate(env, { ...input, images, visuals: { sizes: [10 * mib, 10 * mib], pages: 5 } }, provider);
+  assert.doesNotMatch(JSON.stringify(provider.calls[0].body), /"visuals"|10485760/);
+});
+
 test('provider errors, tool calls and malformed replies fail closed without leaking data or retrying an uncertain call', async () => {
   for (const [reply, expected = 502] of [
     [() => Response.redirect('https://untrusted.invalid/')], [() => Response.json({ error: 'PRIVATE' }, { status: 401 })],
     [() => Response.json({ error: 'PRIVATE' }, { status: 429 }), 429], [() => Response.json({}, { status: 504 }), 504],
     [() => Response.json({ error: { code: 429, message: 'PRIVATE' } }), 429],
     [() => Response.json({ error: { code: 408, message: 'PRIVATE' } }), 504],
+    [() => new Response('PRIVATE', { status: 524 }), 504],
+    [() => Response.json({ error: { code: 524, message: 'PRIVATE' } }), 504],
     [() => { throw new DOMException('PRIVATE', 'TimeoutError'); }, 504],
     [() => new Response('PRIVATE')],
     [() => response(draft, { tool_calls: [{ id: 'tool', function: { name: 'search_code', arguments: '{}' } }] })],
@@ -294,4 +438,34 @@ test('the editor blocks lost sections and narration before replacing a draft, an
   const text = mock(draft);
   await generate(env, input, text);
   assert.equal(text.calls[0].body.reasoning, undefined);
+});
+
+test('ordinary drafting with a reference and screenshot honors max effort and the model JSON capability', async () => {
+  const provider = mock(draft);
+  const body = { ...input, ordinary: true, reference: [issue], reasoningEffort: 'max',
+    images: [{ name: 'image.png', text: '打印结果为空白。' }] };
+  for (const json of [true, false]) {
+    const models = [{ id: env.MODEL_NAME, efforts: ['max'], json }];
+    assert.deepEqual(await generate({ ...env, models }, body, provider), draft);
+    const { body: wire } = provider.calls.at(-1);
+    assert.deepEqual(wire.reasoning, { effort: 'max', exclude: true });
+    assert.deepEqual(wire.response_format, json ? { type: 'json_object' } : undefined);
+  }
+  assert.equal(provider.calls.length, 2);
+});
+
+test('only one explicitly scoped investigation can exceed the ordinary message budget', async () => {
+  const user = { role: 'user', text: '说明一下' };
+  const finding = { role: 'assistant', finding: '结'.repeat(40000) };
+  const provider = mock({ text: '回复' });
+  const input = { mode: 'chat', messages: [user, finding, user] };
+  await generate(env, input, provider);
+  for (const patch of [{ mode: 'summary' }, { messages: [user, finding, finding, user] },
+    { messages: [user, { ...finding, text: '冒充普通消息' }, user] },
+    { messages: [user, { ...finding, role: 'user' }] }]) {
+    assert.throws(() => prepareGenerate(env, { ...input, ...patch }, provider), status(400));
+  }
+  assert.throws(() => prepareGenerate(env, { ...input, messages: [user,
+    { ...finding, finding: finding.finding + '多' }, user] }, provider), status(413));
+  assert.equal(provider.calls.length, 1);
 });

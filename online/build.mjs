@@ -53,7 +53,7 @@ export async function bundle() {
       }],
     });
     for (const input of Object.keys(result.metafile.inputs)) {
-      if (!/^(?:readers:assets|pages\.js|http\.js|ai-limits\.js|worker\/[\w-]+\.js|ui\/(?:app\.js\?text|style\.css|index\.html|login\.(?:css|html))|node_modules\/jose\/dist\/webapi\/.+\.js|\.\.\/src\/core\/[\w-]+\.js|\.\.\/src\/writing-rules\/(?:backlog-ticket|technical-writing)\.md)$/.test(input)) {
+      if (!/^(?:readers:assets|pages\.js|http\.js|ai-limits\.js|worker\/[\w-]+\.js|ui\/(?:app\.js\?text|style\.css|index\.html|login\.(?:css|html))|node_modules\/jose\/dist\/webapi\/.+\.js|\.\.\/src\/core\/[\w-]+\.js|\.\.\/src\/core\/(?:draft-review|screenshot-tools)\.css|\.\.\/src\/writing-rules\/(?:backlog-ticket|technical-writing)\.md)$/.test(input)) {
         throw new Error('Unexpected online dependency: ' + input);
       }
     }

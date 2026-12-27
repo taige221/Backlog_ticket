@@ -71,7 +71,7 @@ export function bodyHeadings(text, format) {
 const genericSections = [
   { 'zh-CN': ['现象', '问题现象'], ja: ['現象', '事象'], en: ['Observed behavior', 'Current behavior'] },
   { 'zh-CN': ['预期', '预期结果'], ja: ['期待', '期待結果'], en: ['Expected behavior', 'Expected result'] },
-  { 'zh-CN': ['待确认项', '待确认事项'], ja: ['要確認事項', '待確認事項', '確認事項'], en: ['Open questions', 'Items to confirm'] },
+  { 'zh-CN': ['待确认项', '待确认事项', '待确认'], ja: ['要確認事項', '待確認事項', '確認事項'], en: ['Open questions', 'Items to confirm'] },
 ];
 
 export function localizeGenericHeadings(description, format, language, fixedHeadings) {

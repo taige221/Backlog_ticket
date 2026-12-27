@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { open, pendingType, seal, sessionLifetime, stateLifetime } from '../worker/cookies.js';
+import { open, pendingType, receiptLifetime, receiptType, seal, sessionLifetime, stateLifetime } from '../worker/cookies.js';
 import { exchange } from '../worker/access.js';
 import { stateCookie, sessionCookie } from '../http.js';
 
@@ -48,10 +48,15 @@ test('cookies enforce the state, provider and session lifetimes on the server', 
   const token = await seal(env, sessionCookie, { access }, expires);
   const state = await seal(env, stateCookie, { state: 'test' }, start + 600);
   const pending = await seal(env, pendingType, {}, start + 60);
+  const receipt = await seal(env, receiptType, { purpose: 'restore' }, start + receiptLifetime);
+  assert.equal((await open(env, receiptType, receipt)).purpose, 'restore');
+  assert.equal(await open(env, sessionCookie, receipt), null);
+  assert.equal(await open(env, receiptType, pending), null);
+  await assert.rejects(seal(env, receiptType, {}, start + receiptLifetime + 1));
   await assert.rejects(seal(env, pendingType, {}, start + 61));
-  const full = await seal(env, sessionCookie, { access }, start + 3600);
+  const full = await seal(env, sessionCookie, { access }, start + 28800);
   await assert.rejects(seal(env, stateCookie, {}, start + 601));
-  await assert.rejects(seal(env, sessionCookie, {}, start + 3601));
+  await assert.rejects(seal(env, sessionCookie, {}, start + 28801));
   await assert.rejects(seal(env, sessionCookie, {}, start));
   seconds = start - 1;
   assert.equal(await open(env, sessionCookie, token), null);
@@ -62,8 +67,13 @@ test('cookies enforce the state, provider and session lifetimes on the server', 
   seconds = start + 60;
   assert.equal(await open(env, pendingType, pending), null);
   seconds = start + 600;
+  assert.equal(await open(env, receiptType, receipt), null);
   assert.equal(await open(env, stateCookie, state), null);
   assert.equal((await open(env, sessionCookie, full)).access, access);
   seconds = start + 3600;
+  assert.ok(await open(env, sessionCookie, full));
+  seconds = start + 28799;
+  assert.ok(await open(env, sessionCookie, full));
+  seconds++;
   assert.equal(await open(env, sessionCookie, full), null);
 });

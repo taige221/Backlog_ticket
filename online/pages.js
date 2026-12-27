@@ -19,9 +19,18 @@ export default {
         if (req.headers.get('X-Ticket-Logout') === '1') headers.set('X-Ticket-Logout', '1');
         else {
           headers.set('X-Ticket-Action', 'draft');
-          headers.set('Content-Type', 'application/json');
+          if (new URL(req.url).pathname.endsWith('/upload')) {
+            headers.set('Content-Type', 'application/octet-stream');
+            for (const name of ['X-Ticket-Preview', 'X-Ticket-Index', 'X-Ticket-Filename']) {
+              const value = req.headers.get(name);
+              if (!value || value.length > 3072) return deny(400);
+              headers.set(name, value);
+            }
+          } else headers.set('Content-Type', 'application/json');
           // Older deployments ignore the editor capability and perform their usual formatting.
           if (req.headers.get('X-Ticket-Editor') === '1') headers.set('X-Ticket-Editor', '1');
+          const client = req.headers.get('X-Ticket-Client');
+          if (client && /^\d{1,6}$/.test(client)) headers.set('X-Ticket-Client', client);
         }
       }
       return await env.ENGINE.fetch(req.url, { method: req.method, headers, redirect: 'manual', body: req.method === 'POST' ? req.body : undefined });
