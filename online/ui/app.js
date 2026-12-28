@@ -4,7 +4,6 @@ import { preview } from './preview.js';
 import { mountEditor } from './editor.js';
 
 const el = id => document.getElementById(id);
-const list = el('project-list');
 const picker = el('project-picker');
 const workspace = el('workspace');
 const refresh = el('refresh');
@@ -55,8 +54,6 @@ function clearSession() {
   el('environment').hidden = true;
   el('environment').textContent = '';
   el('projects').hidden = true;
-  el('count').textContent = '';
-  list.replaceChildren();
   picker.replaceChildren();
   show('正在确认访问权限');
 }
@@ -98,7 +95,6 @@ async function selectProject(id, force = false) {
   const state = { controller, id };
   panel = state;
   picker.value = id;
-  for (const item of list.children) item.setAttribute('aria-current', String(item.value === id));
   workspace.setAttribute('aria-busy', 'true');
   show('正在加载项目');
   try {
@@ -122,23 +118,10 @@ function display(account) {
   el('user').textContent = name;
   el('environment').textContent = environment === 'staging' ? '测试环境' : '正式环境';
   el('environment').hidden = false;
-  list.replaceChildren();
   picker.replaceChildren();
   for (const { id, key, name } of projects) {
-    const item = document.createElement('button');
-    item.type = 'button';
-    item.value = id;
-    const title = document.createElement('span');
-    title.textContent = name;
-    item.title = name + ' · ' + key;
-    const label = document.createElement('small');
-    label.textContent = key;
-    item.append(title, label);
-    item.addEventListener('click', () => selectProject(id));
-    list.append(item);
     picker.add(new Option(name + ' · ' + key, id));
   }
-  el('count').textContent = projects.length;
   el('projects').hidden = false;
 }
 async function loadSession(resuming = false) {
@@ -169,7 +152,6 @@ async function loadSession(resuming = false) {
     display(data);
     if (resuming && preserve) {
       picker.value = id;
-      for (const item of list.children) item.setAttribute('aria-current', String(item.value === id));
       show(found.name, '', found.key);
     } else await selectProject(found?.id || projects[0].id, true);
   } catch (error) {

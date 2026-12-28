@@ -3,7 +3,10 @@ import { receiptKey, receiptVersion, runKey, threadKey, linkKey } from './storag
 import { migrateChatDraft } from './migrations.js';
 import { checkPreview } from './conversation-store.js';
 
-const titleOf = data => String(data.summary || data.request || '未命名草稿').trim().slice(0, 100);
+function titleOf(data) {
+  const sources = [data.summary, data.request, data.references?.[0]?.key, data.reference?.key, data.related, data.material];
+  return sources.find(value => value?.trim())?.trim().slice(0, 100) || '未命名草稿';
+}
 const summary = ({ rootId, revisionId, parentId, updatedAt, data }) =>
   ({ rootId, revisionId, parentId, updatedAt, title: titleOf(data) });
 
@@ -15,8 +18,15 @@ export function draftRecords({ read, write, name }) {
   const tabKey = name + '.navigation';
   let tab;
   try { tab = JSON.parse(sessionStorage.getItem(tabKey)); } catch { /* Optional only. */ }
+  // A reload keeps its history entry. A bookmark, new tab or new login
+  // should open chat even when the last project had an editor open.
+  const visit = history.state?.ticketVisit || newId();
+  if (!history.state?.ticketVisit) {
+    try { history.replaceState({ ...history.state, ticketVisit: visit }, ''); } catch { /* Navigation is optional. */ }
+  }
+  const resumeWorkspace = tab?.visit === visit;
   function remember(selection) {
-    tab = { ...tab, ...selection };
+    tab = { ...tab, ...selection, visit };
     try { sessionStorage.setItem(tabKey, JSON.stringify(tab)); } catch { /* Keep the in-memory selection. */ }
   }
   // Use immutable identifiers, not filenames. Equal names can refer to different screenshots.
@@ -25,6 +35,7 @@ export function draftRecords({ read, write, name }) {
     return ids.get(file);
   }
   return {
+    resumeWorkspace,
     workspace: () => tab?.workspace,
     setWorkspace: value => write(({ settings }) => request(settings.put(value, 'workspace')))
       .then(() => remember({ workspace: value })),

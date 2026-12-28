@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 import { syncRepositories } from '../../scripts/source-sync/sync.mjs';
-import { withBrowser } from './browser-fixture.mjs';
+import { withBrowser, reopenDraft } from './browser-fixture.mjs';
 import { origin, backlog } from './fixture.mjs';
 
 const respond = (value, tool) => Response.json({
@@ -91,6 +91,81 @@ test('stale manual review discards old confirmation and can renew without retypi
 const screenshot = { name: '导出.png', mimeType: 'image/png', buffer: Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') };
 
+test('new visits start in chat while editor reload, old drafts, images and history survive', () =>
+  withBrowser({ chat: true, create: true }, async ({ f, ctx, p, L, val, saved, ready, layout }) => {
+    await L('chat-message').waitFor();
+    await L('chat-direct').click();
+    await L('editor').waitFor();
+    await L('draft-title').fill('CSV 导出条件');
+    await L('draft-body').fill('导出范围');
+    await L('draft-body').selectText();
+    await p.locator('[data-format="bold"]').click();
+    assert.equal(await val('draft-body'), '**导出范围**');
+    await L('file-input').setInputFiles(screenshot);
+    await L('ticket-images').getByText(screenshot.name).waitFor();
+    await L('save-version').click();
+    await saved();
+    const draftId = await val('draft-picker');
+    await L('draft-body').fill('补充验收条件');
+    await L('save-version').click();
+    await saved();
+    await p.reload();
+    await L('editor[aria-busy="false"]').waitFor();
+    assert.equal(await val('draft-picker'), draftId);
+    assert.equal(await val('draft-body'), '补充验收条件');
+    // A second tab shares IndexedDB, but must not inherit the direct editor.
+    const fresh = await ctx.newPage();
+    fresh.setDefaultTimeout(7000);
+    await fresh.goto(origin);
+    await fresh.locator('#chat-message').waitFor();
+    assert.equal(await fresh.locator('#editor').isVisible(), false);
+    await fresh.locator('#search-drafts').click();
+    const search = fresh.locator('#chat-draft-search');
+    await search.fill('不存在');
+    await fresh.getByText('没有匹配的草稿').waitFor();
+    await search.press('Escape');
+    await fresh.locator('#chat-modal').waitFor({ state: 'hidden' });
+    await fresh.locator('#chat-drafts').click();
+    await search.fill('csv');
+    await fresh.locator('[data-draft="' + draftId + '"]').click();
+    await fresh.locator('#editor[aria-busy="false"]').waitFor();
+    assert.equal(await fresh.locator('#draft-title').inputValue(), 'CSV 导出条件');
+    assert.equal(await fresh.locator('#version option').count(), 3);
+    await fresh.locator('#version').selectOption({ index: 2 });
+    await fresh.waitForFunction(() => document.querySelector('#draft-body').value === '**导出范围**');
+    await fresh.locator('#ticket-images [data-picture]').click();
+    await fresh.locator('.shot-viewer').waitFor();
+    await fresh.keyboard.press('Escape');
+    await fresh.close();
+    await p.bringToFront();
+    await ready();
+    await p.keyboard.press('Control+k');
+    await L('draft-search').fill('csv');
+    await L('draft-list').getByText('CSV 导出条件').waitFor();
+    await p.keyboard.press('Escape');
+    await L('draft-dialog').waitFor({ state: 'hidden' });
+    await L('ticket-images').getByRole('button', { name: '从工单移除 ' + screenshot.name }).click();
+    assert.equal(await L('files').locator('li').count(), 0);
+    assert.equal(await L('submission-files').locator('input').count(), 0);
+    await saved();
+    await p.setViewportSize({ width: 390, height: 844 });
+    await L('open-chat').click();
+    await L('chat-message').waitFor();
+    await layout();
+    await L('chat-direct').click();
+    await L('draft-title').waitFor();
+    assert.equal(await val('draft-title'), '');
+    await layout();
+    await L('browse-drafts').click();
+    await L('draft-list').getByText('CSV 导出条件').click();
+    await L('editor[aria-busy="false"]').waitFor();
+    assert.equal(await val('draft-picker'), draftId);
+    assert.equal(await val('draft-body'), '补充验收条件');
+    assert.equal(await L('version').locator('option').count(), 3);
+    assert.equal(f.provider.modelCalls.length, 0);
+    assert.equal(f.provider.calls.includes('create'), false);
+  }));
+
 for (const vision of [false, true]) test('direct generation rechecks the draft after queueing, before paid ' +
   (vision ? 'recognition' : 'generation'), () =>
   withBrowser({}, async ({ f, ctx, p, L, saved, val, ready }) => {
@@ -100,6 +175,7 @@ for (const vision of [false, true]) test('direct generation rechecks the draft a
     const peer = await ctx.newPage();
     peer.setDefaultTimeout(10000);
     await peer.goto(p.url());
+    await reopenDraft(peer, await val('draft-picker'));
     await peer.locator('#editor[aria-busy="false"]').waitFor();
     assert.equal(await peer.locator('#draft-picker').inputValue(), await val('draft-picker'));
     const queued = Promise.withResolvers(), resume = Promise.withResolvers();

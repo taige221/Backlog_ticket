@@ -70,3 +70,20 @@ test('ambiguous categories and removed comment links cannot silently change draf
   assert.equal(input.request, '');
   assert.equal(input.reference.key, 'A-1');
 });
+
+test('organizing an untitled body keeps the report separate from a pasted comment or description', () => {
+  const options = { sourceFiles: [], documents: [], shots: [], sendOriginal: true,
+    bodyAsReport: true, material: '仅限批量导出' };
+  const report = '导出缺少明细';
+  const linked = { mode: 'draft', request: report };
+  prepareEvidence(linked, { ...options, raw: 'A-1#comment-7', direct: true,
+    references: [{ key: 'A-1', summary: '业务问题' }] });
+  assert.equal(linked.request, report);
+  assert.equal(linked.reference.key, 'A-1');
+  assert.equal(linked.material, options.material);
+
+  const plain = { mode: 'draft', request: report };
+  prepareEvidence(plain, { ...options, raw: '原始需求', direct: false, references: [] });
+  assert.equal(plain.request, report);
+  assert.equal(plain.material, '原始需求\n\n仅限批量导出');
+});

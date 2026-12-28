@@ -10,29 +10,19 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <aside id="navigation" aria-label="工作区导航">
+  <header id="navigation" aria-label="工作区导航">
     <div class="brand"><svg class="brand-mark" viewBox="0 0 36 32" fill="none" aria-hidden="true">
           <path fill="currentColor" stroke="none" d="M1 8a5 5 0 0 1 5-5h24a5 5 0 0 1 5 5v4a4 4 0 0 0 0 8v4a5 5 0 0 1-5 5H6a5 5 0 0 1-5-5v-4a4 4 0 0 0 0-8Z"/>
           <path stroke="white" stroke-width="2.6" d="m9.5 16 3.8 3.8 7.2-7.6"/>
           <path stroke="white" stroke-width="1.6" opacity=".8" d="M26 7v2m0 6v2m0 6v2"/>
         </svg>Ticket<span class="chat-brand">for Backlog</span></div>
-    <button id="new-draft" class="outline" type="button" data-editor-panel hidden>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建草稿
-    </button>
     <div class="projects" id="projects" hidden>
-      <label for="project-picker">项目 <span id="count"></span></label>
-      <nav id="project-list" aria-label="选择项目"></nav>
+      <label for="project-picker">项目</label>
       <select id="project-picker" aria-label="选择项目"></select>
     </div>
-    <div class="recent" id="recent" data-editor-panel hidden>
-      <label for="draft-picker">本机草稿 <span id="draft-count"></span></label>
-      <nav id="draft-list" aria-label="本机草稿"></nav>
-      <select id="draft-picker" aria-label="本机草稿"></select>
-      <p id="local-note">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
-        草稿仅存于本浏览器
-      </p>
-    </div>
+    <button id="search-drafts" type="button" aria-haspopup="dialog" aria-label="搜索草稿" title="搜索本机草稿" data-editor-panel>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><span>搜索草稿</span><kbd>⌘ K</kbd>
+    </button>
     <div class="account">
       <svg class="avatar" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 6 0 0 1 14 0"/></svg>
       <span id="user"></span>
@@ -43,10 +33,26 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5m6-13 5 5-5 5m5-5H9"/></svg>
       </button>
     </div>
-  </aside>
+  </header>
+  <dialog id="draft-dialog" aria-labelledby="draft-heading" data-editor-panel>
+    <div class="chat-heading">
+      <h2 id="draft-heading">我的草稿</h2>
+      <button id="close-drafts" class="icon" aria-label="关闭" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+    </div>
+    <div id="recent" data-editor-panel hidden>
+      <input type="search" id="draft-search" autocomplete="off" aria-label="搜索草稿" placeholder="搜索当前项目的草稿" autofocus>
+      <p id="draft-empty" role="status" hidden></p>
+      <nav id="draft-list" aria-label="本机草稿"></nav>
+      <select id="draft-picker" aria-label="本机草稿" hidden></select>
+      <p id="local-note">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
+        草稿仅存于本浏览器 · 共 <span id="draft-count"></span> 份
+      </p>
+    </div>
+  </dialog>
   <main>
     <section id="workspace" aria-live="polite" aria-busy="true">
-      <button type="button" id="nav-toggle" class="icon" aria-controls="navigation" aria-expanded="true" aria-label="收起侧栏" title="收起侧栏">
+      <button type="button" id="nav-toggle" class="icon" aria-controls="preview-rail chat-rail" aria-expanded="true" aria-label="收起侧栏" title="收起侧栏">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
       </button>
       <div class="project-info">
@@ -64,10 +70,6 @@
       <p id="message"></p>
       <a id="login" href="/auth/backlog/start" hidden>重新登录 Backlog</a>
       <noscript>请启用 JavaScript 后重新打开工作台。</noscript>
-      <button type="button" id="open-chat" data-open-chat data-editor-panel class="subtle">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-7l-6 4v-4a3 3 0 0 1-2-3V7a3 3 0 0 1 3-3zM7.5 9h9m-9 4h5"/></svg>
-        <span class="chat-entry">对话起票</span><span class="chat-return">返回对话</span>
-      </button>
       <div id="draft-tools" data-editor-panel hidden>
         <span id="save-state" role="status"></span>
         <label class="version-control">
@@ -179,15 +181,19 @@
       </div>
     </section>
     <div id="preview-rail" data-editor-panel role="navigation" aria-label="起票方式">
-      <button data-open-chat-preview type="button" title="返回对话" aria-current="page">
+      <button id="open-chat" data-open-chat data-open-chat-preview type="button" title="对话起票">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-7l-6 4v-4a3 3 0 0 1-2-3V7a3 3 0 0 1 3-3zM7.5 9h9m-9 4h5"/></svg>
         <span>对话起票</span>
       </button>
-      <button data-direct-preview type="button">
+      <button id="new-draft" data-direct-preview type="button" data-editor-panel aria-current="page" title="新建空白工单" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M7 12h10M12 7v10"/></svg>
-        <span>新建工单</span>
+        <span>直接起票</span>
       </button>
-      <button data-drafts-preview type="button" aria-haspopup="dialog">
+      <button class="preview-only" data-drafts-preview type="button" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7V6q0-2 2-2h5l2 2h9q2 0 2 2v10q0 2-2 2H4q-2 0-2-2zM2 10h20"/></svg>
+        <span>我的草稿</span>
+      </button>
+      <button id="browse-drafts" class="direct-only" type="button" aria-haspopup="dialog">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7V6q0-2 2-2h5l2 2h9q2 0 2 2v10q0 2-2 2H4q-2 0-2-2zM2 10h20"/></svg>
         <span>我的草稿</span>
       </button>
@@ -224,15 +230,103 @@
         <div id="model-matches"></div>
       </dialog>
       <div class="mobile-switch">
+        <button type="button" data-view="ticket" aria-pressed="false">工单草稿</button>
         <button type="button" data-view="sources" aria-pressed="true">起票资料</button>
-        <button type="button" data-view="ticket" aria-pressed="false"><span class="direct-only">工单草稿</span><span class="preview-only">起票预览</span></button>
       </div>
+      <section id="ticket" class="pane" aria-labelledby="ticket-label">
+        <div class="section-title">
+          <h2 id="ticket-label"><span class="direct-only">添加工单</span><span class="preview-only">起票预览</span></h2>
+          <button id="return-chat" class="subtle preview-only" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>返回对话</button>
+          <button id="save-version" class="subtle" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h12l5 5v13H3V3zM8 3v6h8V3M7 21v-8h10v8"/></svg>保存版本</button>
+        </div>
+        <p class="hint" id="investigation-summary" hidden></p>
+        <div class="ticket-subject metadata">
+          <label class="ticket-type"><span class="sr-only">工单类型</span><select id="issue-type"></select></label>
+          <div class="title-line">
+            <label class="title-content">
+              <span class="sr-only">标题</span>
+              <input id="draft-title" type="text" maxlength="255" autocomplete="off" placeholder="工单标题">
+              <span id="title-preview" aria-hidden="true"></span>
+            </label>
+            <button type="button" id="copy-title" class="icon" aria-label="复制标题" title="复制标题">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M4 15V5q0-2 2-2h9"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="ticket-fields">
+          <div class="document">
+            <div class="edit-toolbar">
+              <div class="switch" role="group" aria-label="正文显示方式">
+                <button type="button" id="source-view" aria-pressed="true">编辑</button>
+                <button type="button" id="preview-view" aria-pressed="false">预览</button>
+              </div>
+              <div id="format-tools" role="group" aria-label="Markdown 格式">
+                <button type="button" class="icon" data-format="bold" title="粗体" aria-label="粗体"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h7a4 4 0 0 1 0 8H6zm0 8h8a4 4 0 0 1 0 8H6z"/></svg></button>
+                <button type="button" class="icon" data-format="italic" title="斜体" aria-label="斜体"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4h9M5 20h9M15 4 9 20"/></svg></button>
+                <button type="button" class="icon" data-format="strike" title="删除线" aria-label="删除线"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 7c0-5-11-5-11 0 0 2 2 3 5 4m4 2c6 2 3 8-3 8-4 0-6-2-6-4M3 12h18"/></svg></button>
+                <button type="button" class="icon" data-format="list" title="无序列表" aria-label="无序列表"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.1M3 12h.1M3 18h.1"/></svg></button>
+                <button type="button" class="icon" data-format="number" title="有序列表" aria-label="有序列表"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6h11M10 12h11M10 18h11M3 5l2-1v6M3 10h4M3 15a2 2 0 1 1 4 0l-4 4h4"/></svg></button>
+                <button type="button" class="icon" data-format="quote" title="引用" aria-label="引用"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5C4 8 3 11 3 18h7v-7H4M20 5c-5 3-6 6-6 13h7v-7h-6"/></svg></button>
+                <button type="button" class="icon" data-format="code" title="代码" aria-label="代码"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 6-5 6 5 6m10-12 5 6-5 6M14 4l-4 16"/></svg></button>
+                <button type="button" class="icon" data-format="link" title="链接" aria-label="链接"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 15 6-6m-5-2 2-2a5 5 0 0 1 7 7l-2 2m-3 3-2 2a5 5 0 1 1-7-7l2-2"/></svg></button>
+              </div>
+              <label for="draft-body" class="format-name"><span class="sr-only">正文</span><small id="format"></small></label>
+              <button type="button" class="subtle" id="organize-ticket" aria-controls="sources" title="打开起票资料和 AI 选项">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3c.8 6.4 2.5 8.2 9 9-6.5.8-8.2 2.6-9 9-.8-6.4-2.5-8.2-9-9 6.5-.8 8.2-2.6 9-9ZM19 2v6m-3-3h6M19 17v4m-2-2h4"/></svg>AI 整理
+              </button>
+            </div>
+            <textarea id="draft-body" rows="6" maxlength="40000" spellcheck="false" placeholder="在此编写正文，或根据起票资料生成草稿…"></textarea>
+            <article id="preview" aria-label="正文预览" hidden></article>
+            <div id="ticket-images" aria-label="工单截图"></div>
+            <div class="editor-links">
+              <button type="button" id="attach-ticket" class="subtle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m20 9-9 9a5 5 0 0 1-7-7l9-9a3.5 3.5 0 0 1 5 5l-9 9a2 2 0 1 1-3-3l8-8" transform="translate(1 2)"/></svg>添加截图</button>
+              <button type="button" id="jump-related" class="subtle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 14 4-4m-6 0-2 2a4.2 4.2 0 1 0 6 6l2-2m-4-8 2-2a4.2 4.2 0 1 1 6 6l-2 2"/></svg>关联工单<span id="related-state"></span></button>
+              <button type="button" id="jump-material" class="subtle"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 8h8m-8 4h8m-8 4h5"/></svg>补充资料<span id="material-state"></span></button>
+              <div class="template-row" hidden>
+                <span id="template-name"></span>
+                <button type="button" id="apply-template" class="subtle">填入空白字段</button>
+              </div>
+            </div>
+          </div>
+          <div id="chat-draft-review" class="notice" hidden>
+            <span id="chat-draft-warning"></span>
+            请核对起票资料、标题、正文和附件，去掉不应发送的内容。
+            <button id="confirm-chat-draft" class="outline" type="button">已核对，可用于 AI 和提交预览</button>
+          </div>
+          <p id="review-warnings" class="notice" hidden></p>
+          <div id="unknowns" hidden></div>
+          <div class="ticket-attributes metadata">
+            <label>负责人<select id="assignee"></select></label>
+            <label>分类<select id="category"></select></label>
+            <div id="priority-row" hidden>
+              优先级
+              <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9h14M5 15h14"/></svg>普通<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg></span>
+            </div>
+            <label>工单语言<select id="language">
+              <option value="zh-CN">简体中文</option>
+              <option value="ja">日本語</option>
+              <option value="en">English</option>
+            </select></label>
+          </div>
+        </div>
+        <div class="actions">
+          <a id="backlog" target="_blank" rel="noopener noreferrer" hidden>打开 Backlog
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6m0-6L9 15m1-10H5a1 1 0 0 0-1 1v13q0 1 1 1h13q1 0 1-1v-5"/></svg>
+          </a>
+          <button type="button" id="copy-body" class="primary">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M4 15V5q0-2 2-2h9"/></svg>
+            复制正文
+          </button>
+        </div>
+        <p class="hint final-note">复制到 Backlog 后，请在官网手动添加原图。</p>
+      </section>
       <section id="sources" class="pane" aria-labelledby="sources-label">
         <div class="section-title">
           <h2 id="sources-label">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5 12 3l9 4.5-9 4.6zM3 12l9 4.6 9-4.6M3 16.5l9 4.6 9-4.6"/></svg>
             起票资料
           </h2>
+          <button id="back-ticket" type="button" class="subtle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>返回工单</button>
           <button type="button" id="append-request" class="subtle" title="将描述加入正文">
             加入正文
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>
@@ -283,7 +377,7 @@
         </details>
         <div id="ai" class="ai" hidden>
           <div id="revision-brief" hidden>
-            <label for="instruction">修改要求</label>
+            <label for="instruction">修改要求<span id="optional-instruction" hidden>（选填）</span></label>
             <textarea id="instruction" rows="3" maxlength="4000" placeholder="例如，保留复现步骤，简化标题"></textarea>
             <label id="reuse-label" class="check"><input id="reuse" type="checkbox">一并发送原描述、关联工单和补充资料</label>
           </div>
@@ -322,6 +416,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
               <select id="mode" aria-label="AI 操作">
                 <option value="draft">生成草稿</option>
+                <option value="organize">整理当前正文</option>
                 <option value="revise">修订草稿</option>
                 <option value="title">仅改标题</option>
                 <option value="translate">翻译草稿</option>
@@ -331,74 +426,14 @@
         </div>
         <p id="manual-note" class="notice" hidden>当前未启用 AI。可以将描述加入正文，再按项目模板手动整理。</p>
       </section>
-      <section id="ticket" class="pane" aria-labelledby="ticket-label">
-        <div class="section-title">
-          <h2 id="ticket-label">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6m-12 4h8m-8 4h5"/></svg>
-            <span class="direct-only">工单草稿</span><span class="preview-only">起票预览</span>
-          </h2>
-          <div class="switch" aria-label="正文显示方式">
-            <button type="button" id="source-view" aria-pressed="true">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1zm10-10 4 4"/></svg><span class="direct-only">原文</span><span class="preview-only">编辑</span>
-            </button>
-            <button type="button" id="preview-view" aria-pressed="false">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12-3 22 12 12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>预览
-            </button>
-          </div>
-        </div>
-        <p class="hint" id="investigation-summary" hidden></p>
-        <div class="title-line">
-          <label class="title-content">
-            <span class="sr-only">标题</span>
-            <input id="draft-title" type="text" maxlength="255" autocomplete="off" placeholder="工单标题">
-            <span id="title-preview" aria-hidden="true"></span>
-          </label>
-          <button type="button" id="copy-title" class="icon" aria-label="复制标题" title="复制标题">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M4 15V5q0-2 2-2h9"/></svg>
-          </button>
-        </div>
-        <div class="metadata">
-          <label>工单类型<select id="issue-type"></select></label>
-          <label>语言<select id="language">
-            <option value="zh-CN">简体中文</option>
-            <option value="ja">日本語</option>
-            <option value="en">English</option>
-          </select></label>
-          <label>分类<select id="category"></select></label>
-          <label>负责人<select id="assignee"></select></label>
-        </div>
-        <div class="template-row" hidden>
-          <span id="template-name"></span>
-          <button type="button" id="apply-template" class="subtle">填入空白字段</button>
-        </div>
-        <div class="document">
-          <label for="draft-body">正文 <small id="format"></small></label>
-          <textarea id="draft-body" rows="6" maxlength="40000" spellcheck="false" placeholder="在此编写正文，或根据起票资料生成草稿…"></textarea>
-          <article id="preview" aria-label="正文预览" hidden></article>
-        </div>
-        <div id="chat-draft-review" class="notice" hidden>
-          <span id="chat-draft-warning"></span>
-          请核对起票资料、标题、正文和附件，去掉不应发送的内容。
-          <button id="confirm-chat-draft" class="outline" type="button">已核对，可用于 AI 和提交预览</button>
-        </div>
-        <p id="review-warnings" class="notice" hidden></p>
-        <div id="unknowns" hidden></div>
-        <div class="actions">
-          <a id="backlog" target="_blank" rel="noopener noreferrer" hidden>打开 Backlog
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6m0-6L9 15m1-10H5a1 1 0 0 0-1 1v13q0 1 1 1h13q1 0 1-1v-5"/></svg>
-          </a>
-          <button type="button" id="save-version" class="subtle">保存版本</button>
-          <button type="button" id="copy-body" class="primary">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M4 15V5q0-2 2-2h9"/></svg>
-            复制正文
-          </button>
-        </div>
-        <p class="hint final-note">复制到 Backlog 后，请在官网手动添加原图。</p>
-      </section>
     </div>
   </template>
   <template id="delivery-form">
     <div id="delivery-options">
+      <div class="pair">
+        <label>开始日期<input type="date" id="start-date"></label>
+        <label>截止日期<input type="date" id="due-date"></label>
+      </div>
       <div id="notify-options">
         <label for="notify-user">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 6-3 7-3 9h18c0-2-3-3-3-9M10 21h4"/></svg>
@@ -409,12 +444,9 @@
       </div>
       <details id="submission-options">
         <summary>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4m8-4v4M3 11h18"/></svg>
-          日期与附件 <small id="submission-caption"></small></summary>
-        <div class="pair">
-          <label>开始日期<input type="date" id="start-date"></label>
-          <label>截止日期<input type="date" id="due-date"></label>
-        </div>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m20 9-9 9a5 5 0 0 1-7-7l9-9a3.5 3.5 0 0 1 5 5l-9 9a2 2 0 1 1-3-3l8-8" transform="translate(1 2)"/></svg>
+          提交附件 <small id="submission-caption"></small>
+        </summary>
         <div id="submission-files"></div>
       </details>
     </div>

@@ -11,6 +11,7 @@ import { submissionPanel } from './submission.js';
 import { investigationPanel } from './investigation.js';
 import { modelPicker } from './model-picker.js';
 import { conversation } from './conversation.js';
+import { workbenchNav } from './workbench-nav.js';
 import { el, node, option, choose, listOptions, restoreFields } from './editor-view.js';
 import { draftSession } from './draft-session.js';
 import { renderHistory } from './draft-history.js';
@@ -36,7 +37,7 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
   let previousCategory;
   const { categoryOptions, suggestedCategory } = categorySuggestions(fields, title.maxLength);
   const suggestCategory = mode => !field('categories', 'categoryId', 'category') && !el('category').value &&
-    ['draft', 'revise'].includes(mode);
+    ['draft', 'organize', 'revise'].includes(mode);
   const selectedFiles = new Set();
   // A name already quoted by a ticket must not silently become a link to a new file.
   const retiredImages = new Set();
@@ -153,6 +154,15 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
   function view(which) {
     desk.dataset.current = which;
     for (const btn of editor.querySelectorAll('[data-view]')) btn.setAttribute('aria-pressed', String(btn.dataset.view === which));
+  }
+
+  // Desktop stacks the two panes. On a phone switching tabs also needs
+  // to reveal the saved field when it is below the visible area.
+  function revealDraftSources() {
+    if (signal.aborted || desk.dataset.current !== 'sources' || !editor.getClientRects().length) return;
+    if (request.value.trim()) el('sources').scrollIntoView({ block: 'start' });
+    else if (references.length || el('related').value.trim()) el('related').scrollIntoView({ block: 'center' });
+    else el('material').scrollIntoView({ block: 'center' });
   }
 
   function render(show) {
@@ -310,11 +320,16 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
   }
 
   function updateScope() {
+    el('related-state').textContent = references.length ? ' (' + references.length + ')' : el('related').value.trim() ? ' ✓' : '';
+    el('material-state').textContent = el('material').value.trim() ? ' ✓' : '';
     const draft = el('mode').value === 'draft';
+    const organizing = el('mode').value === 'organize';
     const reuse = !draft && el('reuse').checked;
     el('revision-brief').hidden = draft;
-    const scope = draft ? ['描述'] : ['当前标题与正文', '修改要求'];
-    if (reuse) scope.push('原描述');
+    el('optional-instruction').hidden = !organizing;
+    const scope = draft ? ['描述'] : [organizing && !title.value.trim() ? '当前正文' : '当前标题与正文'];
+    if (!draft && (!organizing || el('instruction').value.trim())) scope.push('修改要求');
+    if (reuse && request.value.trim()) scope.push('原描述');
     if (reuse || draft) {
       if (el('related').value.trim() || references.length || singleIssue.test(request.value.trim())) scope.push('关联工单的标题和正文');
       const count = commentCount(references);
@@ -401,15 +416,14 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
   }
 
   function showFiles() {
-    submission?.showFiles(files);
-    gallery.show(files, annotations, imageNotes);
+    gallery.show(files, annotations, imageNotes, submission?.showFiles(files));
     showReview();
     updateScope();
   }
 
   function showDraft(next, version = '') {
     signal.throwIfAborted();
-    el('sources').scrollTop = el('ticket').scrollTop = 0;
+    editor.scrollTop = el('sources').scrollTop = el('ticket').scrollTop = 0;
     session.reset(next, version);
     const data = session.record?.data ?? {};
     investigationReport = data.investigationReport || '';
@@ -451,11 +465,13 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
     showFiles();
     updateMetadata();
     render(false);
-    view(session.record && (title.value || body.value) ? 'ticket' : 'sources');
+    const hasSources = request.value.trim() || references.length || el('related').value.trim() || el('material').value.trim();
+    view(hasSources && !title.value.trim() && !body.value.trim() ? 'sources' : 'ticket');
   }
 
   async function displayDraft(next, version, task) {
     showDraft(next, version);
+    revealDraftSources();
     await history();
     if (!version && next && investigation) await investigation.restore(task);
   }
@@ -472,7 +488,17 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
     if (docs.length) {
       addFiles(incoming.filter(file => !docs.includes(file)));
       view('sources');
-      return run(task => documents.add(docs, task));
+      return run(async task => {
+        const cards = el('documents').querySelector('div');
+        const first = cards.childElementCount;
+        try {
+          await documents.add(docs, task);
+          task.throwIfAborted();
+          notify('已读取 ' + docs.length + ' 份参考文档。' + (capabilities.ai ? '请勾选需要发送给 AI 的内容。' : ''));
+        } finally {
+          if (!task.aborted) cards.children[first]?.scrollIntoView({ block: 'start' });
+        }
+      });
     }
     const all = [...files, ...incoming];
     try {
@@ -485,7 +511,6 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
       showFiles();
       if (!el('preview').hidden) render(true);
       changed();
-      view('sources');
       notify(added.some((file, i) => file.name !== incoming[i].name)
         ? '已调整重名或含特殊字符的文件名。手动附图时请使用列表中的文件名。' : '截图已添加到本机草稿。');
     } catch (error) {
@@ -500,6 +525,7 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
     showReview();
     render(false);
     view('ticket');
+    editor.scrollTop = 0;
     changed(true);
   }
 
@@ -546,10 +572,16 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
   async function generate(task) {
     requireReviewedDraft();
     const selected = investigation?.choice();
-    const mode = el('mode').value;
-    const initial = mode === 'draft';
-    const sendOriginal = initial || el('reuse').checked;
+    const operation = el('mode').value;
+    const organizing = operation === 'organize';
     const previous = { summary: title.value, description: body.value };
+    if (organizing && !previous.description.trim()) throw new Error('请先填写正文，或改用「生成草稿」。');
+    // Revision requests require a title. For an untitled working copy, send
+    // the body as the report without copying it into the shorter request box.
+    const bodyAsReport = organizing && !previous.summary.trim();
+    const mode = organizing ? (bodyAsReport ? 'draft' : 'revise') : operation;
+    const initial = mode === 'draft';
+    const sendOriginal = reuseSources();
     const type = currentType();
     const raw = request.value.trim();
     const related = el('related').value.trim();
@@ -569,9 +601,20 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
         throw new Error(review);
       }
     }
+    const instruction = el('instruction').value.trim();
+    let report = initial ? raw : instruction;
+    if (bodyAsReport) {
+      // Instructions belong to the user's request, never the reference
+      // materials (whose embedded instructions the model must ignore).
+      report = previous.description.trim();
+      if (instruction) report = '整理要求：' + instruction + '\n\n当前正文：\n' + report;
+      if (report.length > body.maxLength) throw new Error('正文与整理要求合计过长，请先填写工单标题或精简内容。');
+    } else if (organizing && !instruction) {
+      report = '整理当前工单的标题和正文，保留原有事实和要求。';
+    }
     const input = {
       ordinary: el('ordinary').checked,
-      mode, request: initial ? raw : el('instruction').value.trim(),
+      mode, request: report,
       language: el('language').value, format: fields.format, issueType: type?.name || '',
       template: type?.template || '', templateSummary: type?.templateSummary || '',
       category: currentCategory(), ...(suggestCategory(mode) && { categoryOptions }), model: picker.value,
@@ -582,14 +625,14 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
     const shots = selectedShots();
     const { selections, evidence, conflict } = prepareEvidence(input, {
       sourceFiles, documents: sendOriginal ? documents.selected() : [], shots, references, sendOriginal,
-      previous, raw, material: el('material').value.trim(), direct,
+      previous, raw, material: el('material').value.trim(), direct, bodyAsReport,
     });
     if (conflict.length && !input.ordinary) {
       view('sources');
       throw new Error(conflict.join(' ') + ' 请取消勾选旧资料或换用新版后再生成。');
     }
     const compare = !!previous.description && (mode === 'revise' || initial) &&
-      (protectEdits || session.ticketEdited || (sendOriginal && (sourcesChanged || evidence.length || sources.hasChanges())) ||
+      (organizing || protectEdits || session.ticketEdited || (sendOriginal && (sourcesChanged || evidence.length || sources.hasChanges())) ||
         review.some(item => item.decision));
     // Preserve the working copy even if the model fails or another tab edits this draft.
     await save((session.ticketEdited && !!(previous.summary || previous.description)) ||
@@ -676,7 +719,7 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
     }
     if (!signal.aborted) {
       notify(reviewWarning ? '已保存待人工核对的草稿。' : '已保存新版本，请核对草稿内容。');
-      el('ticket').scrollTop = 0;
+      editor.scrollTop = el('ticket').scrollTop = 0;
       body.scrollTop = 0;
       const top = title.getBoundingClientRect().top;
       // Leave room for the sticky status and title label on either layout.
@@ -696,6 +739,7 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
     store, api, signal, on, run, notify, current: () => session.record, save, apply: applyDraft, updateScope, view,
   }) : null;
   const submission = capabilities.create ? submissionPanel({
+    updateChoices: gallery.updateChoices,
     project, fields, store, api, preview, signal, run, notify, on, changed, save, snapshot, requireReviewedDraft, current: () => session.record,
   }) : null;
   const chat = capabilities.ai ? conversation({
@@ -717,6 +761,7 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
       });
     },
   }) : null;
+  workbenchNav({ on, signal, fields, capabilities, history, updateScope });
   if (chat) on('open-chat', 'click', () => run(async task => {
     await save();
     task.throwIfAborted();
@@ -726,7 +771,7 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
   el('preview-view').disabled = fields.format === 'plain';
   el('ai').hidden = !capabilities.ai;
   el('manual-note').hidden = capabilities.ai;
-  if (submission) el('file-hint').append(' 可在「日期与附件」单独选择要提交的原图。');
+  if (submission) el('file-hint').append(' 可在「提交附件」单独选择要提交的原图。');
   else if (!capabilities.ai || !capabilities.vision) el('file-hint').append(' 截图仅保存在本机。');
   if (fields.warnings?.length) {
     el('field-warning').textContent = fields.warnings.join(' ');
@@ -739,7 +784,7 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
 
   on('new-draft', 'click', async () => {
     await run(() => openDraft(null));
-    if (!signal.aborted && !session.record) request.focus();
+    if (!signal.aborted && !session.record) (title.getClientRects().length ? title : request).focus();
   });
   on('draft-list', 'click', event => {
     const item = event.target.closest('button');
@@ -821,7 +866,7 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
     event.preventDefault();
     addFiles([...event.dataTransfer.files]);
   });
-  on('files', 'click', event => {
+  function removeFile(event) {
     const name = event.target.dataset.remove;
     if (!name) return;
     files = files.filter(file => file.name !== name);
@@ -832,7 +877,15 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
     if (!el('preview').hidden) render(true);
     if (body.value.includes(name)) notify('已移除截图，请检查正文中保留的图片引用。');
     changed();
+  }
+  on('files', 'click', removeFile);
+  on('ticket-images', 'click', event => {
+    const picture = event.target.closest('[data-picture]');
+    if (picture) viewPictures(pictures(), Number(picture.dataset.picture), false, signal);
+    else removeFile(event);
   });
+  on(editor, 'click', gallery.bindViewer);
+  if (submission) on('submission-files', 'change', gallery.updateChoices);
   on('files', 'change', event => {
     const { dataset, checked } = event.target;
     if (!dataset.file) return;
@@ -845,6 +898,7 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
         notify(error.message, true);
       }
     } else selectedFiles.delete(dataset.file);
+    gallery.updateChoices();
     updateScope();
   });
   on('generate', 'click', () => run(generate, true));
@@ -900,7 +954,9 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
     showDraft(latest);
     await history();
     if (chat) {
-      await chat.init(latest, latest && investigation && await store.investigation(latest.rootId));
+      const restoring = latest && ((investigation && await store.investigation(latest.rootId)) ||
+        (submission && (await store.receipt(latest.rootId))?.state === 'pending'));
+      await chat.init(latest, restoring);
       if (!signal.aborted && document.body.classList.contains('chat-preview')) render(fields.format !== 'plain');
     }
   } catch (error) {
@@ -913,6 +969,8 @@ export async function mountEditor({ project, fields, capabilities, store, api, p
   lock(false);
   document.body.classList.add('editing');
   if (session.record && investigation) await run(task => investigation.restore(task));
+  // The first mount stays hidden until the session check has completed.
+  if (desk.dataset.current === 'sources') requestAnimationFrame(revealDraftSources);
   return {
     async flush() { await Promise.all([save(), chat?.flush()]); },
     suspend() { submission?.suspend(); chat?.suspend(); },

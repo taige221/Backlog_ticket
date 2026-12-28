@@ -26,7 +26,7 @@ export function categorySuggestions(fields, titleLimit) {
 }
 
 export function prepareEvidence(input, { sourceFiles, documents, shots, references, sendOriginal, previous,
-  raw, material, direct }) {
+  raw, material, direct, bodyAsReport }) {
   const { mode } = input;
   const initial = mode === 'draft';
   const evidence = [...sourceFiles, ...documents];
@@ -43,8 +43,9 @@ export function prepareEvidence(input, { sourceFiles, documents, shots, referenc
   if (sendOriginal) {
     const tickets = references.map(({ key, url, summary, description }) => ({ key, url, summary, description }));
     if (tickets.length) input.reference = tickets.length === 1 ? tickets[0] : tickets;
-    if (initial && direct && raw.includes('#comment-')) input.request = '';
-    input.material = sourceMaterial([!initial && raw, material].filter(Boolean).join('\n\n'), references,
+    if (initial && !bodyAsReport && direct && raw.includes('#comment-')) input.request = '';
+    const description = (!initial || (bodyAsReport && !direct)) && raw;
+    input.material = sourceMaterial([description, material].filter(Boolean).join('\n\n'), references,
       selections.filter(file => !file.image));
   }
   if (!input.request && !input.material && !input.reference && !shots.length && !selections.length &&

@@ -5,7 +5,7 @@
   "engines": { "node": ">=22" },
   "scripts": {
     "test": "node --test checks/*.check.mjs",
-    "test:browser": "node checks/browser.mjs && node checks/model-browser.mjs && node checks/assistant-browser.mjs && node checks/submission-browser.mjs && node checks/investigation-browser.mjs && node checks/conversation-browser.mjs && node --test checks/workflows-browser.mjs",
+    "test:browser": "node checks/browser.mjs && node checks/model-browser.mjs && node checks/assistant-browser.mjs && node checks/submission-browser.mjs && node checks/investigation-browser.mjs && node checks/conversation-browser.mjs && node --test checks/workflows-browser.mjs && node --test checks/workbench-browser.mjs",
     "build": "node build.mjs",
     "deploy": "node deploy.mjs"
   },

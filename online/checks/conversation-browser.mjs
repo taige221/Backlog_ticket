@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { syncRepositories } from '../../scripts/source-sync/sync.mjs';
-import { withBrowser } from './browser-fixture.mjs';
+import { withBrowser, reopenDraft } from './browser-fixture.mjs';
 import { origin, backlog } from './fixture.mjs';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
@@ -582,6 +582,9 @@ await withBrowser({ chat: true, create: true }, async ({ f, ctx, p, L, val, read
   assert.equal(await legacyWrite('save'), 'written');
   await p.bringToFront();
   await L('project-picker').selectOption('beta');
+  await p.waitForFunction(() => document.querySelector('#project-name').textContent === '报表与导出');
+  await reopenDraft(p);
+  await L('preview-view').click();
   await L('preview').waitFor();
   await ready();
   assert.equal(await val('draft-title'), '旧版草稿');
@@ -645,6 +648,7 @@ await withBrowser({ chat: true, create: true }, async ({ f, ctx, p, L, val, read
   let previews = 0;
   p.on('request', r => { if (r.url().endsWith('/preview')) previews++; });
   const select = async label => {
+    await L('browse-drafts').click();
     await L('draft-list').getByText(label, { exact: true }).click();
     await ready();
   };
@@ -935,6 +939,7 @@ await withBrowser({ chat: true }, async ({ f, ctx, p, L, ready, val }) => {
   other.setDefaultTimeout(10000);
   const second = id => other.locator('#' + id);
   await other.goto(p.url());
+  await second('chat-preview').click();
   await second('preview').waitFor();
   await second('source-view').click();
   await p.bringToFront();
@@ -1024,6 +1029,7 @@ await withBrowser({ create: true, chat: true }, async ({ ctx, p, L, ready, saved
   const old = await val('draft-picker');
   const other = await ctx.newPage();
   await other.goto(p.url());
+  await reopenDraft(other, old);
   await other.locator('#editor[aria-busy="false"]').waitFor();
   assert.equal(await other.locator('#draft-picker').inputValue(), old);
   await p.bringToFront();
@@ -1052,6 +1058,7 @@ await withBrowser({ create: true, chat: true }, async ({ ctx, p, L, ready, saved
   await other.reload();
   await other.locator('#chat-panel').waitFor();
   await other.close();
+  await L('browse-drafts').click();
   await L('draft-list').getByText('在另一页更新 A').click();
   await ready();
   assert.equal(await val('draft-picker'), old);

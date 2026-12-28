@@ -365,11 +365,13 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
     async init(latest, restoring) {
       const saved = await store.workspace();
       signal.throwIfAborted();
-      if (!restoring && (saved?.mode === 'chat' || (!latest && !saved))) await select(saved?.id);
-      else if (saved?.mode === 'preview' && latest?.data.conversationId === saved.id) {
+      // A draft selection is not a preference for the direct editor. Only
+      // resume that editor or its preview in the same browser history entry.
+      const resume = store.resumeWorkspace || restoring;
+      if (resume && saved?.mode === 'preview' && latest?.data.conversationId === saved.id) {
         thread.id = saved.id;
         activate('preview');
-      }
+      } else if (!restoring && (!resume || saved?.mode !== 'direct')) await select(saved?.id);
     },
     async open(id) {
       await select(id || (await store.workspace())?.id);

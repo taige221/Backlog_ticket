@@ -89,7 +89,31 @@ export function conversationView({ signal, on, capabilities, project, actions })
       row.append(node('span', source.title), node('small', source.querySelector('small')?.textContent));
       return row;
     });
-    content.replaceChildren(...(rows.length ? rows : [node('p', '暂无草稿')]));
+    if (!rows.length) {
+      content.replaceChildren(node('p', '暂无草稿'));
+      return;
+    }
+    const search = node('input');
+    search.id = 'chat-draft-search';
+    search.type = 'search';
+    search.autocomplete = 'off';
+    search.placeholder = '搜索草稿';
+    search.setAttribute('aria-label', search.placeholder);
+    const empty = node('p', '没有匹配的草稿');
+    empty.hidden = true;
+    search.onkeydown = event => {
+      if (event.key === 'Escape' && !event.isComposing) {
+        event.preventDefault();
+        suspend();
+      }
+    };
+    search.oninput = () => {
+      const term = search.value.trim().toLowerCase();
+      for (const row of rows) row.hidden = !row.textContent.toLowerCase().includes(term);
+      empty.hidden = rows.some(row => !row.hidden);
+    };
+    content.replaceChildren(search, ...rows, empty);
+    search.focus();
   }
   on('chat-drafts', 'click', showDrafts);
   function reviewLegacy() {
@@ -136,8 +160,6 @@ export function conversationView({ signal, on, capabilities, project, actions })
   on('preview-rail', 'click', event => {
     const target = event.target.closest('button');
     if (!target || editorBusy()) return;
-    if (target.hasAttribute('data-open-chat-preview')) el('open-chat').click();
-    if (target.hasAttribute('data-direct-preview')) el('new-draft').click();
     if (target.hasAttribute('data-drafts-preview')) showDrafts();
   });
 

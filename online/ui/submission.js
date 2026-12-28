@@ -24,8 +24,7 @@ function deliveryOptions(fields, on, changed) {
   let originals = [];
   const selected = () => originals.filter(file => !excluded.has(file.name));
   function caption() {
-    el('submission-caption').textContent = [from.value || '未设开始日', '→', to.value || '未设截止日',
-      '· 原图 ' + selected().length + ' 张'].join(' ');
+    el('submission-caption').textContent = '已选原图 ' + selected().length + ' / ' + originals.length + ' 张';
   }
   function drawUsers() {
     const prompt = new Option('添加成员', '');
@@ -76,7 +75,7 @@ function deliveryOptions(fields, on, changed) {
       if (files.length > 5 || files.reduce((sum, file) => sum + file.size, 0) > 10 * 1024 * 1024) {
         list.append(node('p', '直接提交最多 5 张、合计 10 MiB。请在此选择随票上传的原图，或复制正文后在官网手动添加。'));
       }
-      for (const file of files) {
+      const controls = files.map(file => {
         const row = node('label', file.name);
         row.className = 'check';
         const box = document.createElement('input');
@@ -89,8 +88,10 @@ function deliveryOptions(fields, on, changed) {
         };
         row.prepend(box);
         list.append(row);
-      }
+        return box;
+      });
       caption();
+      return controls;
     },
     selection: () => ({ startDate: from.value, dueDate: to.value, notifiedUserIds: [...users], excluded: [...excluded] }),
   };
@@ -133,7 +134,7 @@ function showReview(content, files, preview, reviewWarning) {
 }
 
 export function submissionPanel({ project, fields, store, api, preview, signal, run, notify, on,
-  changed, save, snapshot, requireReviewedDraft, current }) {
+  changed, save, snapshot, requireReviewedDraft, current, updateChoices }) {
   const form = el('delivery-form').content.cloneNode(true);
   const dialog = form.querySelector('dialog');
   const open = form.querySelector('#submit-preview');
@@ -141,7 +142,7 @@ export function submissionPanel({ project, fields, store, api, preview, signal, 
   const actions = el('ticket').querySelector('.actions');
   el('editor').append(dialog);
   actions.append(open);
-  actions.before(form);
+  el('ticket').querySelector('.ticket-fields').append(form);
   el('copy-body').className = 'outline';
   const hint = el('ticket').querySelector('.final-note');
   hint.textContent = '确认创建工单时才会上传所选原图并通知成员。';
@@ -184,6 +185,7 @@ export function submissionPanel({ project, fields, store, api, preview, signal, 
     receipt = record;
     status.hidden = !record;
     open.hidden = hint.hidden = el('delivery-options').hidden = !!record;
+    updateChoices();
     status.replaceChildren();
     if (!record) return;
     const phase = receiptPhase(record);

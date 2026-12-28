@@ -5,6 +5,17 @@ import https from 'node:https';
 import assert from 'node:assert/strict';
 import { fixture, origin as TARGET_URL, backlog } from './fixture.mjs';
 
+// Cross-tab tests need to edit the same root. A fresh visit starts in
+// conversation, and the direct-entry button deliberately creates a blank form.
+export async function reopenDraft(page, rootId) {
+  await page.locator('#chat-drafts').click();
+  const id = rootId ?? await page.locator('#draft-picker').inputValue();
+  assert.ok(id, 'a saved draft is required');
+  await page.locator('#chat-dialog-body [data-draft="' + id + '"]').click();
+  await page.locator('#editor[aria-busy="false"]').waitFor();
+  assert.equal(await page.locator('#draft-picker').inputValue(), id);
+}
+
 const pem = execFileSync(
   'openssl',
   [
@@ -112,7 +123,11 @@ export async function withBrowser(options, run) {
     const ready = async () => {
       await p.waitForSelector('body.editing:not(.checking-session)');
       if (options.chat && await L('chat-panel').isVisible()) return;
-      if (await L('chat-direct').isVisible()) await L('chat-direct').click();
+      if (await L('chat-direct').isVisible()) {
+        const selected = await val('draft-picker');
+        if (selected) await reopenDraft(p, selected);
+        else await L('chat-direct').click();
+      }
       await L('editor').waitFor({ state: 'visible' });
       await p.waitForFunction(() => !document.querySelector('#editor').getAttribute('aria-busy')?.includes('true'));
     };

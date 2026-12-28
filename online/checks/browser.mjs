@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { origin as TARGET_URL, backlog } from './fixture.mjs';
-import { withBrowser } from './browser-fixture.mjs';
+import { withBrowser, reopenDraft } from './browser-fixture.mjs';
 
 await withBrowser({}, async ({ f, ctx, p, L, val, ready, saved, login, layout, go }) => {
   await layout();
@@ -10,7 +10,7 @@ await withBrowser({}, async ({ f, ctx, p, L, val, ready, saved, login, layout, g
   assert.equal(await p.locator('[id*=submit],[id*=create]').count(), 0);
   assert.equal(await L('notify-user').count(), 0);
   assert.equal(await p.getByRole('button', { name: '复制正文', exact: true }).count(), 1);
-  for (const id of ['request', 'generate', 'draft-title', 'draft-body', 'copy-body']) {
+  for (const id of ['issue-type', 'draft-title', 'draft-body', 'organize-ticket', 'save-version']) {
     const rect = await L(id).boundingBox();
     assert.ok(rect && rect.y >= 0 && rect.y + rect.height <= p.viewportSize().height, id + ' should fit on a laptop');
   }
@@ -129,27 +129,26 @@ await withBrowser({}, async ({ f, ctx, p, L, val, ready, saved, login, layout, g
   await L('language').selectOption('zh-CN');
   await L('file-input').setInputFiles({ name: 'example.png', mimeType: 'image/png', buffer: png });
   await L('files').locator('li').first().waitFor();
-  // The model selector is below the fold with both linked tickets and a screenshot.
+  // On a short screen the editor scrolls as one form, with the two entry
+  // points to generation and delivery reachable without moving the header.
   for (const [width, height] of [[1470, 755], [1024, 620], [1220, 360]]) {
     await p.setViewportSize({ width, height });
-    const scroll = await p.evaluate(() => {
-      const root = document.scrollingElement;
-      const sources = document.querySelector('#sources'), ticket = document.querySelector('#ticket');
-      sources.scrollTop = ticket.scrollTop = 0;
-      const overflow = root.scrollHeight - root.clientHeight;
-      sources.scrollTop = sources.scrollHeight;
-      const independent = sources.scrollTop > 0 && ticket.scrollTop === 0;
-      ticket.scrollTop = ticket.scrollHeight;
-      const visible = ['#generate', '#copy-body'].every(selector => {
-        const box = document.querySelector(selector).getBoundingClientRect();
-        return box.top >= sources.getBoundingClientRect().top && box.bottom <= innerHeight;
-      });
-      return { overflow, independent, visible, scrollY };
-    });
-    assert.deepEqual(scroll, { overflow: 0, independent: true, visible: true, scrollY: 0 }, width + '×' + height);
+    const ticket = await L('ticket').boundingBox(), sources = await L('sources').boundingBox();
+    assert.ok(sources.y >= ticket.y + ticket.height - 1);
+    await L('organize-ticket').click();
+    assert.equal(await L('request').evaluate(el => el === document.activeElement), true);
+    assert.ok(await L('editor').evaluate(el => el.scrollTop > 0));
+    for (const id of ['generate', 'copy-body']) {
+      await L(id).scrollIntoViewIfNeeded();
+      await L(id).click({ trial: true });
+    }
+    assert.equal(await p.evaluate(() => scrollY), 0);
+    await L('back-ticket').click();
+    assert.equal(await L('editor').evaluate(el => el.scrollTop), 0);
+    await layout();
   }
   await p.setViewportSize({ width: 1350, height: 800 });
-  console.log('PASS desktop panes scroll independently without moving the page or clipping actions');
+  console.log('PASS the single-column editor keeps ticket and source actions reachable on short screens');
   await p.evaluate(() => {
     const timeout = AbortSignal.timeout;
     const deadlines = [];
@@ -186,17 +185,20 @@ await withBrowser({}, async ({ f, ctx, p, L, val, ready, saved, login, layout, g
   p.once('dialog', (d) => d.accept());
   await go('remove-draft');
   await p.waitForFunction(() => document.querySelector('#draft-count').textContent === '2');
+  await L('browse-drafts').click();
   await L('draft-list').locator('button').first().click();
   await ready();
   assert.equal(await L('files').locator('li').count(), 1);
   console.log('PASS branching, duplicating, deleting and preserving a shared blob');
-  await p.locator('button[value="beta"]').click();
+  await L('project-picker').selectOption('beta');
   await p.waitForFunction(() => document.querySelector('#project-name').textContent === '报表与导出');
   await ready();
   assert.equal(await val('draft-title'), '');
   assert.equal(await L('draft-count').textContent(), '0');
   await p.setViewportSize({ width: 375, height: 750 });
   await layout();
+  assert.ok(await L('draft-title').isVisible());
+  await L('organize-ticket').click();
   await L('request').fill('手机宽度测试');
   await go('append-request');
   assert.match(await val('draft-body'), /手机宽度/);
@@ -261,6 +263,7 @@ await withBrowser({}, async ({ f, ctx, p, L, val, ready, saved, login, layout, g
   const q = await ctx.newPage();
   q.setDefaultTimeout(5000);
   await q.goto(TARGET_URL);
+  await reopenDraft(q);
   await q.locator('#editor').waitFor();
   await q.locator('#draft-title').fill('另一标签刚编辑');
   await q.waitForFunction(() => document.querySelector('#save-state').textContent === '已保存到本机');
@@ -339,7 +342,7 @@ await withBrowser({}, async ({ f, ctx, p, L, val, ready, saved, login, layout, g
   assert.equal(f.provider.modelCalls.length, 4);
   console.log('PASS malformed wording leaves the original local draft untouched');
   f.provider.overrides.delete('model');
-  await p.locator('button[value="alpha"]').click();
+  await L('project-picker').selectOption('alpha');
   await p.waitForFunction(() => document.querySelector('#project-name').textContent === '票据管理');
   await ready();
   await go('new-draft');
@@ -708,11 +711,12 @@ await withBrowser({}, async ({ f, p, L, go, ready, saved }) => {
   await p.getByRole('button', { name: '移除通知对象 设计同事' }).click();
   assert.deepEqual(await L('notify-users').locator('button').allTextContents(), ['测试同事 ×']);
   await p.setViewportSize({ width: 1024, height: 768 });
-  for (const rows of [2, 1]) {
-    if (rows === 1) await go('nav-toggle');
+  for (const sidebar of ['expanded', 'collapsed']) {
+    if (sidebar === 'collapsed') await go('nav-toggle');
     const typeBox = await L('issue-type').boundingBox();
     const categoryBox = await L('category').boundingBox();
-    assert.equal(categoryBox.y > typeBox.y, rows === 2);
+    assert.ok(categoryBox.y > typeBox.y);
+    assert.equal(categoryBox.y, (await L('assignee').boundingBox()).y);
     for (const [id, text] of [['category', category], ['assignee', assignee]]) {
       assert.equal(await L(id).getAttribute('title'), text);
       const fits = await L(id).evaluate(select => {
@@ -722,7 +726,7 @@ await withBrowser({}, async ({ f, p, L, go, ready, saved }) => {
         ctx.font = [style.fontWeight, style.fontSize, style.fontFamily].join(' ');
         return ctx.measureText(select.selectedOptions[0].text).width <= available + 2;
       });
-      assert.ok(fits, id + ' should show its full value with ' + rows + ' metadata rows');
+      assert.ok(fits, id + ' should show its full value with sidebar ' + sidebar);
     }
   }
   await saved();
