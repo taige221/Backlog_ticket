@@ -85,6 +85,7 @@ test('a ToDo permission question finishes with the partial answer, with no ticke
   assert.deepEqual(choice.messages, messages);
   const lookup = await round(state, [call('search_code', { repository: 'ui', query: 'TODOKEDE' })]);
   assert.match(lookup.body.messages[0].content, /区分列表、详情和弹窗/);
+  assert.match(lookup.body.messages[0].content, /父容器.*布局/);
   assert.doesNotMatch(lookup.body.messages[0].content, /TODOKEDE|SMAROMU|ProcedureTodoPage/);
   const hit = { repository: 'ui', path: 'screens/Todo.tsx' };
   receiveTools(state, [{ items: [{ ...hit, line: 1, text: 'const canCreate = admin || has("TODOKEDE");' }] }]);
@@ -95,20 +96,29 @@ test('a ToDo permission question finishes with the partial answer, with no ticke
   const structured = structuredClone(state);
   await round(structured, { text, reasoning: 'PRIVATE', description: 'PRIVATE' });
   assert.deepEqual(structured.result, { text });
+  for (const markdown of ['**TODOKEDE**', '[可用] 管理员', '"权限"', '> 说明\n\n- 可点击\n- 置灰',
+    '```text\n允许 → 可点击\n```', '```json\n{"enabled":true}\n```', '| 权限 | 可用 |\n| --- | --- |\n| 管理员 | 是 |']) {
+    const markdownState = structuredClone(state);
+    await round(markdownState, markdown);
+    assert.deepEqual(markdownState.result, { text: markdown });
+  }
   for (const usage of [{ rounds: 7 }, { tokens: 82000 }]) {
     const nearLimit = structuredClone(state);
     Object.assign(nearLimit.usage, usage);
     const final = await round(nearLimit, text);
     assert.equal(final.body.tools, undefined);
     assert.equal(final.body.response_format, undefined);
+    assert.match(final.body.messages[0].content, /支持 Markdown/);
+    assert.doesNotMatch(JSON.stringify(final.body), /纯文本回答|先给结论|只输出自然语言/);
     assert.doesNotMatch(JSON.stringify(final.body), /Todo\.tsx|search_code|read_file/);
     assert.match(final.body.messages.at(-2).content, /canCreate/);
     assert.deepEqual(nearLimit.result, { text });
   }
   const answer = await round(state, text);
   assert.equal(answer.body.response_format, undefined);
-  assert.match(answer.body.messages.at(-1).content, /纯文本回答/);
   for (const { body } of [lookup, loadFile, answer]) {
+    assert.match(body.messages[0].content, /支持 Markdown/);
+    assert.doesNotMatch(JSON.stringify(body), /纯文本回答|先说查到的结论|只写给用户看的自然语言/);
     assert.deepEqual(JSON.parse(body.messages[1].content[0].text).messages, messages);
     assert.doesNotMatch(JSON.stringify(body), /起票|工单|草稿|写作规则|backlog-ticket|technical-writing|验收条件/);
   }
@@ -129,7 +139,8 @@ test('source conversation keeps read and disclosure checks without falling back 
   assert.equal(noRead.result, undefined);
   await round(state, [load]);
   receiveTools(state, [read]);
-  for (const raw of [line, file.path, 'read_file', 'https://example.org', '<think>PRIVATE</think>正文',
+  for (const raw of [line, '```ts\n' + line + '\n```', '```\nBearer synthetic-test-token\n```',
+    file.path, 'read_file', 'https://example.org', '<think>PRIVATE</think>正文',
     'Bearer synthetic-test-token', '#image(sample.png)', '{"text":"partial', '[{"text":"PRIVATE"}]',
     '结果如下\n{"repository":"ui","fileId":1}', '```json\n{"summary":"PRIVATE"}\n```']) {
     await assert.rejects(round(state, raw), { status: 502 });

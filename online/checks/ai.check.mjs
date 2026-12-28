@@ -108,6 +108,18 @@ test('ordinary chat receives natural replies and continues from source answers w
   assert.match(body.messages[1].content[0].text, /管理员.*那没有权限呢/);
 });
 
+test('chat and summary preserve unstructured answers, Markdown, and old wrapped replies', async () => {
+  const messages = [{ role: 'user', text: '介绍一下权限' }];
+  for (const text of ['可以。', '[说明](https://example.org)\n\n**TODOKEDE**', '"仅管理员"',
+    '```text\nA → B\n```', '```json\n{"enabled":true}\n```', '> 说明\n\n- 第一条\n- 第二条',
+    '```json\n{"enabled":true}\n```\n\n改为\n\n```json\n{"enabled":false}\n```']) {
+    const provider = mock(() => response(null, { content: text }));
+    assert.deepEqual(await generate(env, { mode: 'chat', messages }, provider), { text });
+  }
+  const wrapped = mock(() => response(null, { content: '```json\n{"text":"**可以**","private":"隐藏"}\n```' }));
+  assert.deepEqual(await generate(env, { mode: 'summary', messages }, wrapped), { text: '**可以**' });
+});
+
 test('project chat and summary use the authorized business project and never ask for a ticket', async () => {
   const messages = [{ role: 'user', text: '告诉我todo画面左侧的电子申请做成展示权限是什么' }];
   const provider = mock({ text: '说明'.repeat(2200) });
@@ -119,6 +131,8 @@ test('project chat and summary use the authorized business project and never ask
     assert.doesNotMatch(system.content, /工单助手|起票|模板|验收条件|backlog-ticket/);
     assert.match(system.content, /避免套用通用经验/);
     assert.match(system.content, /已有的调查结果/);
+    assert.match(system.content, /支持 Markdown/);
+    assert.doesNotMatch(system.content, /纯文本|先给结论|只输出|只返回 JSON/);
     assert.equal(system.content.includes('调查代码'), mode === 'chat');
     assert.deepEqual(JSON.parse(user.content[0].text), { project: { key: 'SMAROMU', name: 'ROMU 労務' }, messages });
   }

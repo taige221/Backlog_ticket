@@ -423,6 +423,55 @@ async function investigation(args, finding) {
   assert.ok((await L('chat-messages').innerText()).includes(finding), await L('chat-error').textContent());
 }
 
+test('chat, summaries and source answers render safe Markdown on display only, including after reload', () =>
+  withBrowser({ chat: true, source: true }, async ({ f, p, L, layout }) => {
+    const finding = '**TODOKEDE** 权限\n\n- 可点击\n- 已禁用\n\n```text\n已开通 → 可用\n```';
+    const message = '**用户原文** <b>保留</b>';
+    const markdown = ['## 标题', '正文 **加粗** 和 *斜体*，以及 `inline`', '> 引用', '',
+      '|权限|显示|可用|提示|其他|', '|---|---|---|---|---|', '|普通用户|是|否|无权限|无|',
+      '', '```js', 'x'.repeat(220), '```', '[说明](https://example.org/doc)',
+      '![远程图片](https://example.org/pixel)', '[危险](javascript:alert(1))',
+      '<script>alert(1)</script><img src="https://example.org/raw">'].join('\n');
+    await investigationFixture(f, finding);
+    const original = f.provider.overrides.get('model');
+    const remote = [];
+    p.on('request', req => { if (req.url().includes('example.org')) remote.push(req.url()); });
+    f.provider.overrides.set('model', model => model.tools ? original(model) :
+      respond({ text: model.messages[0].content.includes('总结对话') ? '**概述**' : markdown }));
+    await askAndInvestigate(L, message);
+    await L('chat-stop').waitFor({ state: 'hidden', timeout: 30000 });
+    const log = L('chat-messages'), answers = log.locator('.chat-markdown');
+    const check = async () => {
+      await answers.nth(1).locator('strong').waitFor();
+      assert.equal(await log.locator('.chat-text').first().textContent(), message);
+      assert.equal(await log.locator('.chat-text').first().locator('*').count(), 0);
+      const first = answers.first(), second = answers.nth(1);
+      for (const [selector, expected] of [['h2', '标题'], ['strong', '加粗'], ['em', '斜体'],
+        ['p code', 'inline'], ['blockquote p', '引用'], ['tbody td:first-child', '普通用户']]) {
+        assert.equal(await first.locator(selector).textContent(), expected);
+      }
+      assert.equal(await first.locator('a[href="https://example.org/doc"], a[href="https://example.org/pixel"]').count(), 2);
+      assert.equal(await first.locator('a').first().getAttribute('rel'), 'noopener noreferrer');
+      assert.equal(await first.locator('img, script, a[href^="javascript:"]').count(), 0);
+      assert.equal(await second.locator('strong').textContent(), 'TODOKEDE');
+      assert.equal(await second.locator('li').count(), 2);
+      assert.match(await second.locator('pre code').textContent(), /已开通 → 可用/);
+      assert.equal(await L('chat-include').isChecked(), false);
+      await layout();
+    };
+    await check();
+    await p.setViewportSize({ width: 390, height: 844 });
+    await p.reload();
+    await check();
+    assert.equal(await L('chat-feed').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    await L('chat-summarize').click();
+    await answers.nth(2).locator('strong').waitFor();
+    const history = JSON.parse(f.provider.modelCalls.at(-1).messages[1].content[0].text).messages;
+    assert.equal(history[1].text, markdown);
+    assert.ok(history.at(-1).text.endsWith(finding));
+    assert.deepEqual(remote, []);
+  }));
+
 test('ordinary follow-up and summary remember a long investigation without a special action', () =>
   withBrowser({ chat: true, source: true }, async args => {
     const { f, L } = args;

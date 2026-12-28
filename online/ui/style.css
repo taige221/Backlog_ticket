@@ -1005,6 +1005,26 @@ body:has(#submission-dialog[open]) { overflow: hidden }
 .chat-meta span { font-size: 13px; color: var(--teal); flex: none }
 .chat-meta time { color: var(--muted); font-size: 12px; flex: none }
 .chat-text { line-height: 1.85; font-size: 15px; white-space: pre-wrap }
+.chat-markdown { white-space: normal; min-width: 0 }
+.chat-markdown p { color: inherit }
+.chat-markdown :is(p, ul, ol, pre, blockquote, table) { margin-block: .7em }
+.chat-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 1em 0 .4em; font: 600 1.05em/1.5 var(--sans) }
+.chat-markdown h1 { font-size: 1.3em }
+.chat-markdown h2 { font-size: 1.16em }
+.chat-markdown :is(ul, ol) { padding-left: 1.65em }
+.chat-markdown li + li { margin-top: .2em }
+.chat-markdown li > :is(ul, ol) { margin-block: .2em }
+.chat-markdown a { color: var(--teal); text-underline-offset: .16em }
+.chat-markdown blockquote { margin-inline: 0; padding-left: 1em; border-left: 3px solid var(--border); color: var(--secondary) }
+.chat-markdown code { padding: .1em .32em; border-radius: 4px; font: .91em/1.6 var(--mono); background: var(--paper) }
+.chat-markdown pre { overflow-x: auto; padding: 12px 16px; border-radius: 6px; background: var(--paper) }
+.chat-markdown pre code { padding: 0; white-space: pre }
+.chat-markdown table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse }
+.chat-markdown :is(th, td) { padding: .35em .75em; text-align: left; border: 1px solid var(--border); min-width: 6em }
+.chat-markdown th { background: var(--paper) }
+.chat-markdown hr { border: 0; border-top: 1px solid var(--line); margin-block: 1em }
+.chat-markdown > :first-child { margin-top: 0 }
+.chat-markdown > :last-child { margin-bottom: 0 }
 .chat-report { color: var(--muted); font-size: 13px; margin-top: 8px; white-space: pre-wrap }
 .chat-images { display: flex; align-items: flex-start; gap: 16px; flex-wrap: wrap; padding-top: 14px }
 .chat-images:empty { display: none }

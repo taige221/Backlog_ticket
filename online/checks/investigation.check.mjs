@@ -216,6 +216,8 @@ test('an unusable conversation answer gets one separately authorized plain respo
   f.provider.overrides.set('model', body => {
     if (body.tools) return model(body, { text: rejected });
     assert.match(body.messages.at(-1).content, /重新概括/);
+    assert.match(body.messages[0].content, /支持 Markdown/);
+    assert.doesNotMatch(JSON.stringify(body), /纯文本回答|先给结论|几句简短的业务说明/);
     assert.match(body.messages.at(-2).content, /return selectedRows/);
     assert.doesNotMatch(JSON.stringify(body), /UNSAFE_REPLY|read_file|调查草稿核验/);
     return reply({ text: answer });

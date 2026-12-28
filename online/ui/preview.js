@@ -2,6 +2,12 @@ import MarkdownIt from 'markdown-it/browser';
 import { createBodyRenderer } from '../../web/render-body.js';
 
 let render;
+// Use the same HTML-disabled renderer for chat without resolving any files.
+export function renderMarkdown(container, text) {
+  render ??= createBodyRenderer(MarkdownIt);
+  container.innerHTML = render(text, 'markdown');
+}
+
 export function preview(container, text, format, files) {
   const urls = [];
   const cleanup = () => urls.splice(0).forEach(url => URL.revokeObjectURL(url));

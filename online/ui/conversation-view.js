@@ -1,4 +1,5 @@
 import { effortLabels } from '../../src/core/reasoning.js';
+import { renderMarkdown } from './preview.js';
 
 const el = id => document.getElementById(id);
 const time = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' });
@@ -279,7 +280,12 @@ export function conversationView({ signal, on, capabilities, project, actions })
     date.dateTime = new Date(message.time).toISOString();
     date.title = new Date(message.time).toLocaleString('zh-CN');
     meta.append(date);
-    body.append(meta, node('div', message.text, 'chat-text'));
+    const content = node('div', message.text, 'chat-text');
+    if (assistant) {
+      content.classList.add('chat-markdown');
+      renderMarkdown(content, message.text);
+    }
+    body.append(meta, content);
     if (message.report) body.append(node('p', message.report, 'chat-report'));
     if (message.warning) body.append(node('p', message.warning, 'notice'));
     if (message.images?.length) {
