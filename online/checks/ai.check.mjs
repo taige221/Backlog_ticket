@@ -104,6 +104,7 @@ test('project chat and summary use the authorized business project and never ask
     assert.equal(result.text.length, 4400);
     const [system, user] = provider.calls.at(-1).body.messages;
     assert.doesNotMatch(system.content, /工单助手|起票|模板|验收条件|backlog-ticket/);
+    assert.match(system.content, /避免套用通用经验/);
     assert.equal(system.content.includes('调查代码'), mode === 'chat');
     assert.deepEqual(JSON.parse(user.content[0].text), { project: { key: 'SMAROMU', name: 'ROMU 労務' }, messages });
   }

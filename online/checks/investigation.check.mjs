@@ -185,6 +185,9 @@ test('conversation investigations return only the answer and never retry as tick
       assert.equal(run.status, 'failed');
       assert.equal(run.result, undefined);
       assert.doesNotMatch(run.message, /工单|草稿/);
+      assert.match(run.message, answer === draft ? /格式无效/ : /不能直接展示/);
+      assert.equal(JSON.stringify(run).includes(path), false);
+      assert.deepEqual(await f.post({ op: 'status', id: run.id }), run);
     }
     assert.equal(await f.countLeases(), 0);
   }

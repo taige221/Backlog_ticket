@@ -238,8 +238,13 @@ function screenSourceOutput(state, output, authored, origin) {
 
 function sourceAnswer(state, raw) {
   const answer = conversationAnswer(raw, conversationLimits.finding);
-  requireValue(!/!\[|#image\(/.test(answer.text));
-  screenSourceOutput(state, answer.text, answer.text);
+  try {
+    requireValue(!/!\[|#image\(/.test(answer.text));
+    screenSourceOutput(state, answer.text, answer.text);
+  } catch (error) {
+    if (error.status === 502) error.modelFailure = 'conversation_disclosure';
+    throw error;
+  }
   return answer;
 }
 

@@ -60,6 +60,8 @@ const stopped = '已达到本次调查预算，请缩小调查范围后重新开
 const chatMessages = {
   failed: '本轮调查未能返回可用的回答。请重试或更换模型。',
   choose: '未取得可核对的源码正文。请补充画面或控件原文，或手动选择相关仓库。',
+  conversation_format: '模型返回的回答格式无效，请重新调查或更换模型。',
+  conversation_disclosure: '回答包含不能直接展示的内容。请要求模型用业务语言说明，不引用源码或链接。',
 };
 const reviewMessages = {
   checking: '正在核对草稿中的事实、依据和格式。',
@@ -94,7 +96,7 @@ function view(run, status = run?.status) {
   const needsReview = status === 'done' && !!data?.reviewReason;
   const message = needsReview ? reviewWarning(data.reviewReason) : data?.limited ? stopped :
     (['ready', 'failed'].includes(status) && reviewMessages[data?.reviewPhase]) ||
-    (data?.chat && chatMessages[status]) || messages[status];
+    (data?.chat && chatMessages[data.chatFailure || status]) || messages[status];
   const repositories = (data?.selected ?? []).map(({ id, label, checkedAt }) => ({
     id, label, checkedAt, ...(data.unread?.includes(id) && { unread: true }),
   }));
@@ -234,7 +236,7 @@ async function step(env, scope, body, previous) {
     await authorize(db, scope, run?.data);
     return view(run);
   }
-  let status = 'ready', limited = false, rejected = false;
+  let status = 'ready', limited = false, rejected = false, chatFailure;
   try {
     if (over(run, limit, model) || (!model && usage.tools + state.calls.length - data.pending.length > limit.tools)) {
       limited = true;
@@ -276,6 +278,9 @@ async function step(env, scope, body, previous) {
     if (lease) await lease.check();
   } catch (error) {
     status = model && (error.uncertain || error.status === 504) ? 'unknown' : 'failed';
+    if (state.chat && ['conversation_format', 'conversation_disclosure'].includes(error.modelFailure)) {
+      chatFailure = error.modelFailure;
+    }
     if (error.verification === true) rejected = error.reason || 'invalid_review';
     if (error.status === 429) {
       limited = true;
@@ -294,7 +299,7 @@ async function step(env, scope, body, previous) {
       ...(rejected && { reviewReason: rejected }) };
   } else if (status === 'failed' || status === 'choose') {
     // Only a fixed reason code survives. Never retain reviewer text or source.
-    next = { usage, limited, ...(state.chat && { chat: true }), ...(rejected && {
+    next = { usage, limited, ...(state.chat && { chat: true, chatFailure }), ...(rejected && {
       reviewPhase: rejected === 'truncated' ? 'truncated' : 'rejected', reviewReason: rejected,
     }) };
   } else if (state.fix || state.candidate) data.reviewPhase = state.fix ? 'correcting' : 'checking';

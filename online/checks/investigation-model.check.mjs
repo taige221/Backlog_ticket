@@ -112,7 +112,8 @@ test('source conversation keeps read and disclosure checks without falling back 
   receiveTools(state, [read]);
   for (const value of [draft, { text: '' }, ...[line, file.path, 'read_file', 'https://example.org',
     'Bearer synthetic-test-token', '#image(sample.png)'].map(text => ({ text }))]) {
-    await assert.rejects(round(state, value), { status: 502 });
+    await assert.rejects(round(state, value), { status: 502,
+      modelFailure: value.text ? 'conversation_disclosure' : 'conversation_format' });
     assert.equal(state.result, undefined);
     assert.equal(state.fix, undefined);
   }
