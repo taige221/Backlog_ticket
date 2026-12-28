@@ -79,10 +79,13 @@ test('a ToDo permission question finishes with the partial answer, with no ticke
     assert.throws(() => createInvestigation(env, { ...request, ...patch }, options), { status: 400 });
   }
   const select = await round(state, { repositories: ['ui'] });
+  assert.match(select.body.messages[0].content, /只选负责该界面的仓库/);
   const choice = JSON.parse(select.body.messages[1].content[0].text);
   assert.deepEqual(choice.project, project);
   assert.deepEqual(choice.messages, messages);
   const lookup = await round(state, [call('search_code', { repository: 'ui', query: 'TODOKEDE' })]);
+  assert.match(lookup.body.messages[0].content, /区分列表、详情和弹窗/);
+  assert.doesNotMatch(lookup.body.messages[0].content, /TODOKEDE|SMAROMU|ProcedureTodoPage/);
   const hit = { repository: 'ui', path: 'screens/Todo.tsx' };
   receiveTools(state, [{ items: [{ ...hit, line: 1, text: 'const canCreate = admin || has("TODOKEDE");' }] }]);
   const loadFile = await round(state, [call('read_file', { repository: 'ui', fileId: 1 })]);
