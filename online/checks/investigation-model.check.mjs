@@ -102,10 +102,16 @@ test('a ToDo permission question finishes with the partial answer, with no ticke
     await round(markdownState, markdown);
     assert.deepEqual(markdownState.result, { text: markdown });
   }
-  for (const usage of [{ rounds: 7 }, { tokens: 82000 }]) {
+  const continuing = structuredClone(state);
+  Object.assign(continuing.usage, { rounds: 7, tokens: 53036 });
+  const child = await round(continuing, [call('list_files', { repository: 'ui', query: 'CreateButton' })]);
+  assert.ok(child.body.tools.length);
+  assert.match(child.body.messages[0].content, /子组件.*实际按钮/);
+  for (const [usage, settings] of [[{ rounds: 10 }, env], [{ rounds: 7 }, { ...env, SOURCE_MAX_ROUNDS: '9' }],
+    [{ tokens: 82000 }, env]]) {
     const nearLimit = structuredClone(state);
     Object.assign(nearLimit.usage, usage);
-    const final = await round(nearLimit, text);
+    const final = await round(nearLimit, text, settings);
     assert.equal(final.body.tools, undefined);
     assert.equal(final.body.response_format, undefined);
     assert.match(final.body.messages[0].content, /支持 Markdown/);
