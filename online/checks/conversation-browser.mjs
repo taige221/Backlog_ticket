@@ -20,7 +20,7 @@ const draft = { summary: '导出数据不完整', description: '导出文件中�
 const question = '导出 CSV 后为什么只有第一页的数据？';
 const clarification = '验收时用 PDF 格式还是 xlsx 格式？';
 const explanation = '请解释刚才的调查结论';
-const japanese = '現在のページに表示されたデータだけが出力されます。';
+const repeatedAnswer = '筛选后仍只导出当前页。其他格式的范围尚未查明。';
 
 await withBrowser({ chat: true, source: true, create: true }, async ({ f, p, L, val, layout, ready, saved, login }) => {
   const { provider, db } = f;
@@ -44,21 +44,20 @@ await withBrowser({ chat: true, source: true, create: true }, async ({ f, p, L, 
     }
     const system = model.messages[0].content;
     const data = JSON.parse(model.messages[1].content[0].text);
-    if (system.includes('调查草稿核验')) {
-      const line = data.lines.find(l => l.field === 'description');
-      return respond({ verdict: 'pass', checks: [{ id: line.id, basis: 'source', refs: [[1, 1]] }] });
-    }
+    assert.doesNotMatch(system, /调查草稿核验|修订被退回的草稿/);
     if (model.tools) {
       assert.match(system, /对话调查/);
+      assert.doesNotMatch(system, /起票|工单|验收章节|backlog-ticket|technical-writing/);
+      assert.deepEqual(data.project, { key: 'A', name: '票据管理' });
+      assert.equal(data.messages.at(-1).role, 'user');
       const results = model.messages.filter(m => m.role === 'tool');
       if (!results.length) return respond({ repository: 'web', query: 'exportRows' }, 'search_code');
       if (results.length === 1) return respond({ repository: 'web', fileId: 1 }, 'read_file');
-      if (requests.findLast(r => r.op === 'start').input.language === 'ja') {
-        return respond({ summary: '出力データの不足', description: japanese, unknowns: [] });
-      }
-      return respond({ ...draft, description: finding });
+      return respond({ text: data.messages.at(-1).text === '还要保留筛选条件。' ? repeatedAnswer : finding });
     }
     if (data.messages) {
+      assert.deepEqual(data.project, { key: 'A', name: '票据管理' });
+      assert.doesNotMatch(system, /工单助手|backlog-ticket|technical-writing/);
       history.push(data.messages);
       if (malformed) { malformed = false; return respond({}); }
       if (system.includes('总结对话')) return respond({ text: '用户希望导出所有页面的数据。' });
@@ -144,6 +143,12 @@ await withBrowser({ chat: true, source: true, create: true }, async ({ f, p, L, 
   assert.match(await L('chat-messages').innerText(), /仅限当前页面/);
   assert.equal(await L('chat-include').isChecked(), false);
   assert.deepEqual(requests.find(op => op.op === 'start').repositories, ['web']);
+  const initial = requests.find(op => op.op === 'start').input;
+  assert.equal(initial.mode, 'conversation');
+  assert.equal(initial.messages.at(-1).text, '对，应该包含全部 26 条。');
+  assert.equal(initial.messages[0].images[0].name, '导出.png');
+  assert.deepEqual(Object.keys(initial).sort(), ['messages', 'mode', 'model', 'reasoningEffort']);
+  assert.equal(drafts.length, 0);
   assert.equal(requests.at(-1).op, 'ack');
   const investigationCount = requests.length;
   await click('chat-followup');
@@ -261,20 +266,23 @@ await withBrowser({ chat: true, source: true, create: true }, async ({ f, p, L, 
   await L('chat-dialog-body').getByText('【导出】导出数据不完整').waitFor();
   await click('chat-close');
   await p.setViewportSize({ width: 1350, height: 800 });
-  console.log('PASS follow-up context after investigation, opt-in reviewed finding despite model omission, submission preview and reload');
+  console.log('PASS follow-up context after investigation, opt-in original answer, submission preview and reload');
 
-  // A language change alone invalidates a checked preview. Do not spend
-  // another model call or insert the old finding under a translated heading.
+  // Only preview uses the linked ticket's language. A selected answer is
+  // appended locally in its original language without re-running the search.
   await L('language').selectOption('ja');
   await saved();
   await click('open-chat');
   await chat();
-  const previousCalls = provider.modelCalls.length;
+  const previousSearches = requests.length;
+  p.once('dialog', d => d.accept());
   await click('chat-preview');
-  await L('chat-stop').waitFor({ state: 'hidden' });
-  assert.match(await L('chat-error').textContent(), /简体中文.*日本語.*重新调查/);
-  assert.equal(provider.modelCalls.length, previousCalls);
-  // A different tab's language preference must not override the linked draft.
+  await draftReady();
+  assert.equal(requests.length, previousSearches);
+  assert.ok((await val('draft-body')).endsWith('コード調査（静的調査のみ、動作未検証）\n\n' + finding));
+  await click('open-chat');
+  await chat();
+  // Neither editor language nor another tab's preference enters the search.
   await p.evaluate(() => {
     const key = Object.keys(localStorage).find(k => k.endsWith('.language'));
     localStorage.setItem(key, 'en');
@@ -285,25 +293,26 @@ await withBrowser({ chat: true, source: true, create: true }, async ({ f, p, L, 
   await click('chat-start-investigation');
   await idle();
   const repeated = requests.findLast(r => r.op === 'start');
-  assert.equal(repeated.input.language, 'ja');
+  assert.equal(repeated.input.language, undefined);
+  assert.equal(repeated.input.messages.at(-1).text, '还要保留筛选条件。');
   assert.doesNotMatch(JSON.stringify(repeated.input), privateTurns);
   assert.equal(await L('chat-include').isChecked(), false);
   await click('chat-followup');
   await send('もう一度説明してください。');
-  assert.ok(history.at(-1).some(m => m.text.includes(japanese)));
+  assert.ok(history.at(-1).some(m => m.text.includes(repeatedAnswer)));
   assert.doesNotMatch(JSON.stringify(history.at(-1)), privateTurns);
   await L('chat-include').check();
   p.once('dialog', dialog => dialog.accept());
   await click('chat-preview');
   await draftReady();
   assert.equal(await val('language'), 'ja');
-  assert.equal(await val('draft-body'), '他のページのデータが含まれていません。\n\n## コード調査（静的調査のみ、動作未検証）\n\n' + japanese);
+  assert.equal(await val('draft-body'), '他のページのデータが含まれていません。\n\n## コード調査（静的調査のみ、動作未検証）\n\n' + repeatedAnswer);
   await click('submit-preview');
   await L('confirm-create').waitFor();
   assert.doesNotMatch(await L('submission-description').textContent(), privateTurns);
-  assert.ok((await L('submission-description').textContent()).includes(japanese));
+  assert.ok((await L('submission-description').textContent()).includes(repeatedAnswer));
   await click('dismiss-submit');
-  console.log('PASS language mismatch stops before generation and reinvestigation uses the linked draft language');
+  console.log('PASS chat answers are independent of the linked draft and language changes affect only manual preview');
 
   await p.locator('[data-open-chat-preview]').click();
   await chat();

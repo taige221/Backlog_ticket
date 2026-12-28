@@ -27,6 +27,7 @@ const generationFailures = {
 
 export async function request(path, { partition, body, upload, signal, timeout = 20000, keepalive = false } = {}) {
   const headers = {};
+  const chat = ['chat', 'summary', 'conversation'].includes(body?.input?.mode);
   if (partition) headers['X-Ticket-Partition'] = partition;
   if (body) {
     headers['Content-Type'] = upload ? 'application/octet-stream' : 'application/json';
@@ -37,7 +38,7 @@ export async function request(path, { partition, body, upload, signal, timeout =
       headers['X-Ticket-Index'] = String(upload.index);
       headers['X-Ticket-Filename'] = encodeURIComponent(body.name);
     }
-    if (path.endsWith('/generate') || path.endsWith('/investigate')) headers['X-Ticket-Editor'] = '1';
+    if (!chat && (path.endsWith('/generate') || path.endsWith('/investigate'))) headers['X-Ticket-Editor'] = '1';
   }
   const deadline = AbortSignal.timeout(timeout);
   try {
@@ -50,12 +51,15 @@ export async function request(path, { partition, body, upload, signal, timeout =
       const submitting = /\/(?:preview|upload|create|status|reconcile)$/.test(path);
       let code = 'REQUEST_FAILED', outcome;
       let message = submitting && res.status === 502 ? 'Backlog 暂时无法返回结果。' : messages[res.status];
+      if (chat && res.status === 400) message = '请检查对话内容、模型和调查范围后重试。';
       if (path.endsWith('/generate') && res.status === 502) {
         const result = await res.json().catch(() => null);
-        if (Object.hasOwn(generationFailures, result?.failure)) message = generationFailures[result.failure];
+        if (chat) message = result?.failure === 'truncated' ?
+          '回答达到模型输出上限，请精简提问或降低思考强度后重试。' : generationFailures.conversation_format;
+        else if (Object.hasOwn(generationFailures, result?.failure)) message = generationFailures[result.failure];
       }
       if (path.endsWith('/generate') && [504, 524].includes(res.status)) {
-        message = messages[504] + '原稿已保留，可降低思考强度后重试。';
+        message = chat ? messages[504] : messages[504] + '原稿已保留，可降低思考强度后重试。';
       }
       if (submitting && res.status === 422) {
         const result = await res.json();
@@ -69,7 +73,8 @@ export async function request(path, { partition, body, upload, signal, timeout =
     return body?.kind === 'attachment' ? await res.blob() : await res.json();
   } catch (error) {
     if (signal?.aborted || error.status) throw error;
-    throw workbenchError('RESULT_UNKNOWN', '连接中断或等待超时，结果尚未确认。请保留原稿，系统不会自动重试。');
+    throw workbenchError('RESULT_UNKNOWN', '连接中断或等待超时，结果尚未确认。' +
+      (chat ? '' : '请保留原稿，') + '系统不会自动重试。');
   }
 }
 
@@ -112,7 +117,7 @@ export function client(project, partition, lifetime, invalidate) {
     async generate(body, options) {
       const { input, finish } = editorDraft(body, options?.delivery);
       const result = await run('generate', input, options);
-      // A checked finding already passed the independent evidence review.
+      // Only an explicit preview opt-in appends the original answer locally.
       // Keep it out of the writing model and validate the assembled body.
       if (options?.conclusion) {
         result.description = withConclusion(result.description, options.conclusion, input.language, input.format);

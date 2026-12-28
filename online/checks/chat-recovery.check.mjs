@@ -23,6 +23,18 @@ function interrupted(status) {
   return { args, events };
 }
 
+test('recovery shows a previous answer even if the old ticket auditor flagged its conditions', async () => {
+  const { args } = interrupted('done');
+  const text = '按钮可见但禁用，其他手续尚未核实。';
+  const warning = '待人工核对。触发条件尚未核实，请检查各场景下的实际行为。';
+  args.api.investigate = async ({ id }) => ({ id, status: 'done', needsReview: true, message: warning,
+    repositories: [{ label: '前端' }], result: { summary: '展示权限', description: text, unknowns: [] } });
+  let saved;
+  await restoreConversation({ ...args, save: value => { saved = value; } });
+  assert.equal(saved.text, text);
+  assert.equal(saved.warning, warning);
+});
+
 test('a lost chat acknowledgement only retries cleanup and cannot duplicate a message', async () => {
   const { args, events } = interrupted('done');
   args.thread.messages.push({ kind: 'investigation', runId: 'run', text: '已保存' });
@@ -152,7 +164,7 @@ function activeChat() {
   let handle;
   Object.assign(args, {
     task: controller.signal, selection: { mode: 'auto' }, notify() {},
-    body: { mode: 'draft', language: 'zh-CN', format: 'markdown', template: '', images: [] },
+    body: { mode: 'conversation', messages: [{ role: 'user', text: '为什么？' }] },
   });
   Object.assign(args.store, {
     beginThreadRun: async (thread, run) => { handle = { ...run, stamp: thread.stamp }; },

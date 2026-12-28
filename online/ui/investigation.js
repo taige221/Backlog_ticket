@@ -21,7 +21,7 @@ async function driveInvestigation({ api, task, id, input, start, retry, notify, 
   if (start) {
     try { state = await api.investigate({ op: 'start', id, input, ...start }, task); }
     catch (error) {
-      if ([400, 403, 404, 413, 429].includes(error.status)) { await rejected?.(); throw error; }
+      if ([400, 403, 404, 412, 413, 429].includes(error.status)) { await rejected?.(); throw error; }
       task.throwIfAborted();
       state = await get();
     }
@@ -53,14 +53,14 @@ async function driveInvestigation({ api, task, id, input, start, retry, notify, 
   }
 }
 
-function conversationResult(state, body) {
+function conversationResult(state) {
   const warning = state.needsReview || !state.repositories?.some(repo => !repo.unread) ?
     state.message || '未取得充分的代码依据，请人工核对。' : '';
-  const { finish } = editorDraft(body);
-  const result = finish(state.result, { needsReview: !!warning });
+  // Completed runs saved before the protocol change used description.
+  const text = state.result?.text ?? state.result?.description;
+  if (typeof text !== 'string' || !text.trim()) throw new Error('未收到有效的调查回答，请重试。');
   return {
-    runId: state.id, language: body.language,
-    text: warning ? '本轮未能确认结论，暂不加入工单。' : result.description,
+    runId: state.id, text,
     report: '静态调查，未运行验证 · ' + describe(state), warning,
   };
 }
@@ -103,11 +103,11 @@ export async function closeBeforeRemoval({ api, store, thread, handle }) {
   if (result?.pending) throw new Error('尚未确认调查资料清理，请在网络恢复后重试删除。');
 }
 
-export async function restoreConversation({ api, store, thread, task, save, images, confirmStop }) {
+export async function restoreConversation({ api, store, thread, task, save, confirmStop }) {
   const handle = await store.threadRun(thread.id);
   task.throwIfAborted();
   if (!handle) return;
-  const { id, language, format } = handle;
+  const { id } = handle;
   if (handle.stopping) return closeChat(api, store, thread.id, id, false, task);
   if (thread.messages.some(m => m.kind === 'investigation' && m.runId === id)) {
     await store.checkThread(thread);
@@ -143,27 +143,26 @@ export async function restoreConversation({ api, store, thread, task, save, imag
   }
   await store.checkThreadRun(thread, id);
   task.throwIfAborted();
-  await save(conversationResult(state, { mode: 'draft', template: '', language, format, images }));
+  await save(conversationResult(state));
   await closeChat(api, store, thread.id, id, true, task);
   return { restored: true };
 }
 
 export async function investigateConversation({ api, store, thread, task, body, selection, notify, save }) {
   const id = crypto.randomUUID();
-  const { input } = editorDraft(body);
-  await store.beginThreadRun(thread, { id, language: body.language, format: body.format });
+  await store.beginThreadRun(thread, { id });
   const checkThread = () => store.checkThreadRun(thread, id);
   let retain = false;
   try {
     const { state } = await driveInvestigation({
-      api, task, id, input: { ...input, purpose: 'conversation' }, start: selection, notify, beforeStep: checkThread,
+      api, task, id, input: body, start: selection, notify, beforeStep: checkThread,
     });
     if (state.status === 'unknown') throw new Error('本轮结果未知，已停止。重新调查可能再次计费。');
     if (state.status !== 'done') throw new Error(state.message ||
       (state.status === 'choose' ? '请手动选择调查范围后重新发起。' : '调查已停止或过期。'));
     retain = true;
     await checkThread();
-    await save(conversationResult(state, body));
+    await save(conversationResult(state));
     await closeChat(api, store, thread.id, id, true);
   } catch (error) {
     // A lost status response may hide a completed result. Re-read on

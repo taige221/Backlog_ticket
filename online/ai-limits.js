@@ -16,7 +16,7 @@ export const aiLimits = {
 };
 
 // Both ends apply the same budget to the actual, purpose-specific context.
-// A reviewed finding is a separate data field, never a privileged message.
+// A finding is a separate data field, never a privileged message.
 export const conversationLimits = Object.freeze({
   message: 12_000, finding: 40_000, count: 120, total: 60_000, draft: 40_000,
 });

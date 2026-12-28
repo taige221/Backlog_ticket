@@ -42,8 +42,24 @@ test('a selected finding cannot be silently dropped or truncated at the draft si
   await assert.rejects(api.generate(input, { conclusion }), /调查结论.*40000/);
 });
 
-import { conversationMessages, report } from '../ui/conversation-context.js';
+import { conversationMessages, investigationMessages, report } from '../ui/conversation-context.js';
 import { findingPrefix } from '../ai-limits.js';
+
+test('source questions exclude trailing assistant guesses and use chat capacity instead of the ticket report limit', () => {
+  const user = text => ({ role: 'user', text });
+  const thread = { messages: [
+    user('问'.repeat(11000)), { role: 'assistant', text: '答'.repeat(11000) },
+    user('补'.repeat(11000)), { role: 'assistant', text: '选'.repeat(11000) },
+    user('第二个，电子申请做成的展示权限是什么？'),
+    { role: 'assistant', text: '这是 Backlog 插件吗？' },
+    { role: 'assistant', kind: 'summary', text: '需要确认插件。' },
+  ] };
+  assert.throws(() => report(thread), { code: 'CONTEXT_TOO_LONG' });
+  const messages = investigationMessages(thread);
+  assert.equal(messages.length, 5);
+  assert.equal(messages.at(-1).text, thread.messages[4].text);
+  assert.doesNotMatch(JSON.stringify(messages), /插件|整理业务问题/);
+});
 
 test('finding boundaries use the projected conversation including its label and preserve ordinary message limits', () => {
   const user = text => ({ role: 'user', text });

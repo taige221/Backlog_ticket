@@ -95,6 +95,21 @@ test('chat and summaries accept only bounded conversation records and return onl
     error => error.status === 502 && error.modelFailure === 'conversation_format');
 });
 
+test('project chat and summary use the authorized business project and never ask for a ticket', async () => {
+  const messages = [{ role: 'user', text: '告诉我todo画面左侧的电子申请做成展示权限是什么' }];
+  const provider = mock({ text: '说明'.repeat(2200) });
+  const options = { ...provider, projectKey: 'SMAROMU', projectName: 'ROMU 労務' };
+  for (const mode of ['chat', 'summary']) {
+    const result = await generate({ ...env, ALLOW_SOURCE: 'true' }, { mode, messages }, options);
+    assert.equal(result.text.length, 4400);
+    const [system, user] = provider.calls.at(-1).body.messages;
+    assert.doesNotMatch(system.content, /工单助手|起票|模板|验收条件|backlog-ticket/);
+    assert.equal(system.content.includes('调查代码'), mode === 'chat');
+    assert.deepEqual(JSON.parse(user.content[0].text), { project: { key: 'SMAROMU', name: 'ROMU 労務' }, messages });
+  }
+  assert.throws(() => prepareGenerate(env, { mode: 'chat', messages, project: 'other' }, options), status(400));
+});
+
 test('draft requests use only the pinned model, shared writing rules, category and template, with no tools or raw output', async () => {
   const provider = mock({ ...draft, summary: '【QA】打印空白 /Frontend名/Backend名',
     description: ['## 現象', { orderedSteps: ['打印', '打开文件'] }, '## 期待\n显示内容'],

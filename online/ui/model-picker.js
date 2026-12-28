@@ -53,7 +53,7 @@ export function modelPicker({ capabilities, store, on, updateScope }) {
     button.value = item.id;
     button.setAttribute('aria-current', String(selected === item));
     const detail = document.createElement('small');
-    detail.textContent = item.id + (item.tools === false ? ' · 仅普通起票' : '');
+    detail.textContent = item.id + (item.tools === false ? ' · 不支持源码调查' : '');
     button.append(item.name, detail);
     return button;
   }

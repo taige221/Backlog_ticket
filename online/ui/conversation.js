@@ -1,6 +1,5 @@
-import { businessTurns, notes, legacyTurns, report, conversationMessages } from './conversation-context.js';
+import { businessTurns, notes, legacyTurns, report, conversationMessages, investigationMessages } from './conversation-context.js';
 import { checkScreenshots } from '../../src/core/limits.js';
-import { ticketLanguages } from '../../src/core/fields.js';
 import { conversationView } from './conversation-view.js';
 import { closeBeforeRemoval, investigateConversation, restoreConversation } from './investigation.js';
 
@@ -29,16 +28,19 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
   const model = () => capabilities.models?.find(m => m.id === picker.value);
   const checkThread = () => store.checkThread(thread);
   const pendingFollowup = () => thread.followup && (thread.input.trim() || thread.pending.length);
+  // Explicit follow-ups reuse a finding without starting another search.
+  const sendScope = () => capabilities.source && !thread.followup ? thread.sourceScope : null;
   const finding = () => {
     if (!capabilities.source) return;
-    const item = thread.messages.findLast(m => m.kind === 'investigation');
-    if (item && !item.warning) return item;
+    const item = thread.messages.findLast(m => m.kind === 'investigation' || m.kind === 'sourceRequest');
+    if (item?.kind === 'investigation' && !item.warning) return item;
   };
   function render() {
     if (signal.aborted || panel.hidden) return;
     const last = thread.messages.at(-1);
     view.render({ thread, threads, status, error, busy: !!controller, model: model(), effort: effort.value,
-      legacy: legacyTurns(thread), retry: last?.role === 'user' && last.kind !== 'clarification', canInclude: !!finding() });
+      scope: sendScope(), legacy: legacyTurns(thread), canInclude: !!finding(),
+      retry: last?.role === 'user' && last.kind !== 'clarification' && (last.kind !== 'sourceRequest' || capabilities.source) });
   }
   function notify(text) {
     status = text;
@@ -156,7 +158,8 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
     await persist();
   }
   async function ask(task, mode = 'chat', retry = false) {
-    const selected = selection();
+    const scope = mode === 'chat' && !retry && sendScope();
+    const selected = selection(!!scope);
     const followup = mode === 'chat' && (retry ? thread.messages.at(-1)?.context === 'followup' : thread.followup);
     const source = followup ? finding() : undefined;
     if (followup && !source) throw new Error('当前无法引用调查结论，请检查调查权限。');
@@ -166,20 +169,35 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
       const text = thread.input.trim();
       if (!text && !thread.pending.length) return;
       const turn = { role: 'user', text, context: followup ? 'followup' : 'business',
+        ...(scope && { kind: 'sourceRequest' }),
         ...(source?.runId && { followupFor: source.runId }) };
       // Validate the projected context before paid screenshot recognition.
-      conversationMessages({ messages: [...thread.messages, turn] }, source);
+      const projected = { messages: [...thread.messages, turn] };
+      conversationMessages(projected, source);
+      if (scope) {
+        notify('正在确认调查范围…');
+        if (!await prepareInvestigation(task)) return;
+        const { repositories } = await api.investigate({ op: 'catalog' }, task);
+        const available = new Set(repositories.filter(r => ['ready', 'stale'].includes(r.status)).map(r => r.id));
+        if (!available.size || (scope.mode === 'manual' && (!scope.repositories.length ||
+            scope.repositories.some(id => !available.has(id))))) {
+          throw new Error('调查范围已不可用，请重新选择仓库或切换为「不查源码」。');
+        }
+        task.throwIfAborted();
+      }
       await recognizePending(task);
       task.throwIfAborted();
       thread.title ||= text.replace(/\s+/g, ' ').slice(0, 48) || '截图问题';
       thread.messages.push({ ...turn, time: Date.now(), images: thread.pending, notes: thread.pendingNotes });
       thread.followup = false;
+      if (scope) thread.include = false;
       delete thread.pendingNotes;
       thread.pending = [];
       thread.input = '';
       changed(!followup);
       render();
       await persist();
+      if (scope) return investigate(task, scope);
     }
     task.throwIfAborted();
     notify(mode === 'summary' ? '正在总结对话…' : '正在思考…');
@@ -189,26 +207,42 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
       ...(source?.runId && { followupFor: source.runId }) });
   }
   function recoverInvestigation(task, confirmStop) {
-    return restoreConversation({ api, store, thread, task, images: notes(thread), confirmStop,
+    return restoreConversation({ api, store, thread, task, confirmStop,
       save: result => answer(task, 'investigation', result) });
+  }
+  async function prepareInvestigation(task) {
+    await checkThread();
+    const recovery = await recoverInvestigation(task, message => confirm(message));
+    if (recovery?.pending) throw new Error(recovery.pending);
+    return !recovery?.restored;
   }
   async function inspect(task) {
     if (pendingFollowup()) throw new Error('还有未发送的追问。请先发送或取消追问，再重新调查。');
     selection(true);
     await persist();
-    await checkThread();
-    const recovery = await recoverInvestigation(task, message => confirm(message));
-    if (recovery?.pending) throw new Error(recovery.pending);
-    if (recovery?.restored) return;
+    if (!await prepareInvestigation(task)) return;
     const { repositories } = await api.investigate({ op: 'catalog' }, task);
     task.throwIfAborted();
-    view.scope(repositories);
+    view.scope(repositories, { selected: thread.sourceScope });
+  }
+  async function configure(task) {
+    // Changing the setting never starts a model call or stops a previous run.
+    const settings = { settings: true, selected: thread.sourceScope };
+    let catalog;
+    try {
+      catalog = await api.investigate({ op: 'catalog' }, task);
+    } catch (reason) {
+      task.throwIfAborted();
+      // Turning off source access must work even if the catalog is offline.
+      return view.scope([], { ...settings, error: reason.message });
+    }
+    task.throwIfAborted();
+    view.scope(catalog.repositories, settings);
   }
   async function investigate(task, scope) {
     await persist();
-    const { language } = await linkedDraft();
-    const body = { ...selection(true), mode: 'draft', request: report(thread), language,
-      format: fields.format, issueType: '', template: '', ordinary: true, images: notes(thread) };
+    await checkThread();
+    const body = { ...selection(true), mode: 'conversation', messages: investigationMessages(thread) };
     task.throwIfAborted();
     await investigateConversation({ api, store, thread, task, body, selection: scope, notify,
       save: result => answer(task, 'investigation', result) });
@@ -236,11 +270,6 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
       if (locked || base.data.chatRevision === thread.revision) return showEditor(id, true);
     }
     const included = thread.include && finding();
-    if (included && included.language !== language) {
-      const previous = ticketLanguages[included.language];
-      throw new Error((previous ? '调查结论使用' + previous : '旧调查未记录语言') + '，工单语言为' +
-        ticketLanguages[language] + '。请重新调查并勾选新结论，或取消勾选后再预览。');
-    }
     if (base && !confirm('对话或工单语言有变化。确定更新草稿并保留之前的版本？取消可打开上次编辑的草稿。')) {
       return showEditor(id, true);
     }
@@ -305,8 +334,18 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
       el('chat-message').focus();
     },
     send: () => withContext(task => ask(task)),
-    retry: () => withContext(task => ask(task, 'chat', true)),
+    retry: () => thread.messages.at(-1)?.kind === 'sourceRequest' ? actions.inspect() :
+      withContext(task => ask(task, 'chat', true)),
     summarize: () => withContext(task => ask(task, 'summary')),
+    configure: () => run(configure, '正在读取可用仓库…'),
+    saveScope(scope) {
+      thread.sourceScope = scope;
+      // A setting alone should not create an empty entry in chat history.
+      if (thread.stamp || thread.messages.length || thread.input || thread.pending.length) changed();
+      error = '';
+      render();
+      el('chat-message').focus({ preventScroll: true });
+    },
     inspect: () => withContext(inspect, '正在读取可用仓库…'),
     investigate: scope => run(task => investigate(task, scope), '正在确认调查范围…'),
     stop: () => controller?.abort(),
@@ -328,7 +367,7 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
     refreshDrafts,
     directDraft: id => run(() => showEditor(id)),
     model() {
-      picker.scope(false);
+      picker.scope(!!sendScope());
       panel.append(chooser);
       el('find-model').click();
     },

@@ -1098,7 +1098,7 @@ body:has(#submission-dialog[open]) { overflow: hidden }
 #chat-panel .chat-detach:not(:disabled):hover { background: #a44234 }
 .chat-toolbar, #chat-effort-label { display: flex; gap: 8px; align-items: center }
 #chat-add { color: var(--secondary); font-size: 14px; padding: 6px 5px }
-#chat-model, #chat-effort {
+#chat-model, #chat-effort, #chat-source {
   width: auto;
   max-width: min(23vw, 250px);
   min-width: 0;
@@ -1108,11 +1108,14 @@ body:has(#submission-dialog[open]) { overflow: hidden }
   color: var(--secondary);
   background: var(--caret) no-repeat right 2px center / 15px;
 }
-#chat-model:not(:disabled):hover, #chat-effort:not(:disabled):hover { background-color: var(--paper) }
+#chat-model:not(:disabled):hover, #chat-effort:not(:disabled):hover, #chat-source:not(:disabled):hover { background-color: var(--paper) }
+#chat-source { flex: none; gap: 4px; font-weight: 500 }
+#chat-source.active { background-color: var(--tint); color: var(--teal) }
+#chat-source svg { width: 16px; height: 16px }
 #chat-effort-label { gap: 0; flex: none; font-size: 13px; color: var(--muted) }
 #chat-effort { field-sizing: content; padding-left: 4px }
 .chat-enter { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap }
-#chat-send { height: 35px; padding: 0 17px; margin-left: 8px }
+#chat-send { flex: none; height: 35px; padding: 0 17px; margin-left: 8px }
 #chat-hint { text-align: center; font-size: 12px; padding: 11px 15px 15px; color: var(--muted) }
 
 :is(#chat-modal, #draft-dialog) {
@@ -1278,8 +1281,10 @@ body:has(#submission-dialog[open]) { overflow: hidden }
   #chat-panel .chat-options button { font-size: 13px; padding: 6px 11px; min-height: 35px }
   #chat-compose { padding: 9px; margin-top: 7px }
   #chat-message { min-height: 44px; max-height: 14dvh; font-size: 16px }
-  .chat-toolbar { gap: 4px; flex-wrap: wrap }
-  #chat-add, #chat-model, #chat-effort, #chat-effort-label { font-size: 12px }
+  .chat-toolbar { gap: 4px }
+  #chat-add, #chat-model, #chat-effort, #chat-effort-label, #chat-source { font-size: 12px }
+  #chat-source { max-width: none; padding-inline: 4px 16px; background-size: 12px }
+  .chat-toolbar:has(#chat-source:not([hidden])) #chat-add { font-size: 0; gap: 0; padding: 6px }
   #chat-model { max-width: 28vw }
   #chat-add { padding: 5px 1px; gap: 3px }
   #chat-panel #chat-send { height: 32px; padding: 0 10px; font-size: 13px; gap: 4px }
@@ -1291,12 +1296,15 @@ body:has(#submission-dialog[open]) { overflow: hidden }
   #chat-effort-label { font-size: 0 }
   #chat-effort { padding-right: 15px; background-size: 12px }
   #chat-model { max-width: 24vw }
-  #chat-send svg { display: none }
+  #chat-send svg, #chat-source svg { display: none }
 }
 @media (max-width: 370px) {
   .chat-brand, :is(#chat-rail, #preview-rail) button svg { display: none }
   #chat-panel #chat-send { padding-inline: 7px }
   #chat-model { max-width: 23vw }
+}
+@media (max-width: 345px) {
+  .chat-toolbar { flex-wrap: wrap }
 }
 @media (max-height: 570px) {
   body.chatting { min-height: 500px; --chat-head: 43px; --chat-project: 37px }

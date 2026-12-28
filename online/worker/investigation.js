@@ -57,6 +57,10 @@ const messages = {
   failed: '本轮未能安全完成，未更新草稿。请检查调查范围或缩小需求后重新开始。',
 };
 const stopped = '已达到本次调查预算，请缩小调查范围后重新开始。';
+const chatMessages = {
+  failed: '本轮调查未能返回可用的回答。请重试或更换模型。',
+  choose: '未取得可核对的源码正文。请补充画面或控件原文，或手动选择相关仓库。',
+};
 const reviewMessages = {
   checking: '正在核对草稿中的事实、依据和格式。',
   correcting: '草稿未通过核验，正在修订。修订后会重新核验。',
@@ -89,7 +93,8 @@ function view(run, status = run?.status) {
   const { rounds = 0, tokens = 0, tools = 0, reads = 0, cost = 0 } = data?.usage ?? {};
   const needsReview = status === 'done' && !!data?.reviewReason;
   const message = needsReview ? reviewWarning(data.reviewReason) : data?.limited ? stopped :
-    (['ready', 'failed'].includes(status) && reviewMessages[data?.reviewPhase]) || messages[status];
+    (['ready', 'failed'].includes(status) && reviewMessages[data?.reviewPhase]) ||
+    (data?.chat && chatMessages[status]) || messages[status];
   const repositories = (data?.selected ?? []).map(({ id, label, checkedAt }) => ({
     id, label, checkedAt, ...(data.unread?.includes(id) && { unread: true }),
   }));
@@ -140,7 +145,7 @@ async function authorize(db, scope, data, usage) {
 async function start(env, scope, body, editor) {
   const { id, input, mode, repositories } = body;
   if (!['auto','manual'].includes(mode) || !Array.isArray(repositories) ||
-      (mode === 'auto' && repositories.length) || !['draft','revise'].includes(input?.mode)) reject();
+      (mode === 'auto' && repositories.length) || !['draft','revise','conversation'].includes(input?.mode)) reject();
   const hash = await digest(JSON.stringify([mode, repositories, input]));
   const prior = await readRun(env.DB, scope, id, 'start');
   if (prior) {
@@ -153,10 +158,12 @@ async function start(env, scope, body, editor) {
   if (mode === 'manual') validSelection(catalog, repositories);
   const allowed = catalog.filter(r => r.status !== 'expired' && (mode === 'auto' || repositories.includes(r.id)));
   if (!allowed.length) reject(403);
-  const state = createInvestigation(env, input, { projectKey: scope.projectKey, repositories: allowed, mode });
+  const state = createInvestigation(env, input, {
+    projectKey: scope.projectKey, projectName: scope.projectName, repositories: allowed, mode,
+  });
   // Preserve the start client's formatting contract across resumes. Legacy
   // checkpoints lack this flag and still use the server-side editor.
-  if (editor) state.editor = true;
+  if (editor && input.mode !== 'conversation') state.editor = true;
   const data = { state, allowed, usage: { rounds: 0, tokens: 0, cost: 0, tools: 0, reads: 0 }, pending: [] };
   if (mode === 'manual') await pin(env.DB, scope, data);
   let saved;
@@ -238,6 +245,7 @@ async function step(env, scope, body, previous) {
         try {
           await modelRound(env, state);
         } catch (error) {
+          if (state.chat) throw error;
           // Deliver only an already screened draft. Complete the normal
           // post-call grant check, budget check and conditional save below.
           const invalidAudit = state.candidate && error.status === 502 && !error.uncertain;
@@ -286,7 +294,7 @@ async function step(env, scope, body, previous) {
       ...(rejected && { reviewReason: rejected }) };
   } else if (status === 'failed' || status === 'choose') {
     // Only a fixed reason code survives. Never retain reviewer text or source.
-    next = { usage, limited, ...(rejected && {
+    next = { usage, limited, ...(state.chat && { chat: true }), ...(rejected && {
       reviewPhase: rejected === 'truncated' ? 'truncated' : 'rejected', reviewReason: rejected,
     }) };
   } else if (state.fix || state.candidate) data.reviewPhase = state.fix ? 'correcting' : 'checking';

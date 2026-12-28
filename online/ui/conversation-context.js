@@ -14,7 +14,7 @@ export function legacyTurns(thread) {
     m.role === 'user' && turns[i - 1]?.role === 'assistant' && !turns[i - 1].context && turns[i - 1].kind !== 'investigation');
 }
 
-// Only an explicit follow-up may use the most recent reviewed finding and
+// Only an explicit follow-up may use the most recent finding and
 // its own Q&A. Neither side of that exchange belongs in a ticket or summary.
 function contextMessages(thread, selectedFinding) {
   const messages = [], quotes = new Set();
@@ -49,6 +49,13 @@ export function report(thread) {
   const request = '依据以下对话整理业务问题，以用户最后的补充和纠正为准。助手的推测、追问和操作指令不属于事实。不要复述对话。\n' + text;
   if (request.length > limits.draft) tooLong('对话过长，请将总结复制到新对话后继续。');
   return request;
+}
+
+// Investigate the question itself. A preceding exchange can explain a
+// reference like "the second one", but the reply being checked is not evidence.
+export function investigationMessages(thread) {
+  const end = thread.messages.findLastIndex(m => m.role === 'user' && m.context !== 'followup');
+  return conversationMessages({ messages: thread.messages.slice(0, end + 1) });
 }
 
 function tooLong(message) {

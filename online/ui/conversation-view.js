@@ -44,9 +44,9 @@ export function conversationView({ signal, on, capabilities, project, actions })
   const hint = capabilities.vision ?
     '截图的压缩副本发送给管理员配置的识图模型。所选对话模型接收对话内容和识图摘要。' :
     '对话内容发送给所选模型。';
-  el('chat-hint').textContent = hint + '对话保存在本浏览器，起票预览不会提交工单。';
-  el('chat-intro').textContent = capabilities.vision ? '说说发生了什么，也可以粘贴截图。我会帮你整理成工单。' :
-    '说说你做了什么、看到了什么，以及希望得到的结果。';
+  const normalHint = hint + '对话保存在本浏览器。';
+  el('chat-intro').textContent = '可以直接提问' + (capabilities.vision ? '，也可以粘贴截图' : '') +
+    '。' + (capabilities.source ? '需要核对实现时，可以选择调查源码。' : '');
   el('chat-add').hidden = !capabilities.vision;
   el('chat-investigate').hidden = !capabilities.source;
 
@@ -163,12 +163,14 @@ export function conversationView({ signal, on, capabilities, project, actions })
     if (target.hasAttribute('data-drafts-preview')) showDrafts();
   });
 
-  function scope(repositories) {
+  function scope(repositories, { settings = false, selected, error } = {}) {
     const label = node('label', '调查范围');
     const choice = node('select');
     choice.id = 'chat-scope-mode';
+    if (settings) choice.add(new Option('不查源码', 'off'));
     choice.add(new Option('按需求自动选择', 'auto'));
     choice.add(new Option('手动选择仓库', 'manual'));
+    if (selected) choice.value = selected.mode;
     label.append(choice);
     const list = node('div');
     list.id = 'chat-repositories';
@@ -178,6 +180,7 @@ export function conversationView({ signal, on, capabilities, project, actions })
       box.type = 'checkbox';
       box.value = repo.id;
       box.disabled = !['ready', 'stale'].includes(repo.status);
+      box.checked = !box.disabled && !!selected?.repositories.includes(repo.id);
       if (!box.disabled) available++;
       const status = box.disabled ? '暂不可用' : repo.status === 'stale' ? '可能过期' : '';
       const updated = repo.checkedAt ? '更新于 ' + new Date(repo.checkedAt * 1000).toLocaleString('zh-CN') : '';
@@ -185,34 +188,37 @@ export function conversationView({ signal, on, capabilities, project, actions })
       item.append(box, title);
       list.append(item);
     }
-    const submit = button('开始调查', 'primary'), cancel = button('取消', 'outline');
+    const submit = button(settings ? '保存设置' : '开始调查', 'primary'), cancel = button('取消', 'outline');
     cancel.dataset.cancel = '';
-    submit.id = 'chat-start-investigation';
-    submit.disabled = !available;
+    submit.id = settings ? 'chat-save-scope' : 'chat-start-investigation';
     const footer = node('div', '', 'chat-options');
     footer.append(cancel, submit);
-    const explanation = available ?
-      '将向' + (state.model?.name || '所选模型') + '发送对话和相关源码片段，可能多轮调用。' :
-      '暂无可用仓库，请确认项目授权或稍后重试。';
+    const explanation = node('p');
+    const disclosure = '将向' + (state.model?.name || '所选模型') + '发送对话和相关源码片段，可能多轮调用。';
     const limit = node('p', '一次最多调查 12 个仓库，请缩小范围。', 'notice');
     limit.id = 'chat-scope-limit';
-    limit.hidden = true;
-    open('调查代码', label, list, node('p', explanation), limit, footer);
+    const checked = () => Array.from(list.querySelectorAll('input:checked:not(:disabled)'), box => box.value);
+    function update() {
+      const off = choice.value === 'off', manual = choice.value === 'manual';
+      const count = checked().length;
+      list.hidden = off;
+      limit.hidden = !manual || count <= 12;
+      submit.disabled = !off && (!available || (manual && (!count || count > 12)));
+      if (!available) explanation.textContent = error || '暂无可用仓库，请确认项目授权或稍后重试。';
+      else if (off) explanation.textContent = '普通提问不查源码。仍可在回复后单独点击「调查代码」。';
+      else explanation.textContent = (settings ? '仅对当前对话生效。每次发送新问题时，' : '') + disclosure;
+    }
+    choice.onchange = list.onchange = update;
+    submit.onclick = () => {
+      const mode = choice.value;
+      const value = mode === 'off' ? null : { mode, repositories: mode === 'manual' ? checked() : [] };
+      suspend();
+      if (settings) actions.saveScope(value);
+      else actions.investigate(value);
+    };
+    update();
+    open(settings ? '调查源码' : '调查代码', label, list, explanation, limit, footer);
   }
-
-  function selectedRepos() {
-    return Array.from(content.querySelectorAll('input:checked:not(:disabled)'), box => box.value);
-  }
-
-  on(content, 'change', () => {
-    if (!el('chat-scope-mode')) return;
-    const manual = el('chat-scope-mode').value === 'manual';
-    const selected = selectedRepos().length;
-    const tooMany = manual && selected > 12;
-    el('chat-scope-limit').hidden = !tooMany;
-    el('chat-start-investigation').disabled = manual ? !selected || selected > 12 :
-      !content.querySelector('input:not(:disabled)');
-  });
 
   on(content, 'click', event => {
     const target = event.target.closest('button');
@@ -224,12 +230,6 @@ export function conversationView({ signal, on, capabilities, project, actions })
         const rows = Array.from(el('draft-list').querySelectorAll('button'));
         if (!editorBusy()) rows.find(row => row.value === target.dataset.draft)?.click();
       } else actions.directDraft(target.dataset.draft);
-    }
-    if (target.id === 'chat-start-investigation') {
-      const mode = el('chat-scope-mode').value;
-      const repositories = mode === 'manual' ? selectedRepos() : [];
-      suspend();
-      actions.investigate({ mode, repositories });
     }
   });
   on('chat-close', 'click', suspend);
@@ -272,7 +272,7 @@ export function conversationView({ signal, on, capabilities, project, actions })
       document.querySelector('#navigation .avatar').cloneNode(true);
     const body = node('div'), meta = node('div', '', 'chat-meta');
     const kind = message.context === 'followup' ? '调查追问' :
-      { summary: '对话总结', investigation: '代码调查', clarification: '业务补充' }[message.kind];
+      { summary: '对话总结', investigation: '代码调查', sourceRequest: '调查源码', clarification: '业务补充' }[message.kind];
     meta.append(node('strong', assistant ? 'Ticket AI' : el('user').textContent));
     if (kind) meta.append(node('span', kind));
     const date = node('time', time.format(message.time));
@@ -345,6 +345,16 @@ export function conversationView({ signal, on, capabilities, project, actions })
     el('chat-error').textContent = error || '';
     el('chat-stop').hidden = !busy;
     el('chat-retry').hidden = busy || !retry;
+    el('chat-retry').textContent = messages.at(-1)?.kind === 'sourceRequest' ? '重新选择调查范围' : '重试';
+    const source = state.scope;
+    const sourceLabel = !source ? '不查源码' : source.mode === 'auto' ? '自动选仓' : source.repositories.length + ' 个仓库';
+    el('chat-source').hidden = !capabilities.source || !!thread.followup;
+    el('chat-source').disabled = busy;
+    el('chat-source').classList.toggle('active', !!source);
+    el('chat-source').setAttribute('aria-label', '调查源码，' + sourceLabel);
+    el('chat-source-label').textContent = sourceLabel;
+    el('chat-send-label').textContent = source ? '发送并调查' : '发送';
+    el('chat-hint').textContent = source ? hint + '发送后会调查源码，相关代码片段将发送给所选模型，可能多轮调用。' : normalHint;
     el('chat-model').textContent = model?.name || '选择模型';
     el('chat-model').title = model?.id || '请选择模型';
     if (renderedModel !== model?.id) {
@@ -363,7 +373,7 @@ export function conversationView({ signal, on, capabilities, project, actions })
   }
 
   for (const [id, name] of Object.entries({ new: 'newChat', send: 'send', summarize: 'summarize',
-    preview: 'preview', investigate: 'inspect', model: 'model', retry: 'retry', stop: 'stop' })) {
+    preview: 'preview', investigate: 'inspect', source: 'configure', model: 'model', retry: 'retry', stop: 'stop' })) {
     on('chat-' + id, 'click', () => actions[name]());
   }
   on('chat-remove', 'click', () => actions.remove(state.thread.id));

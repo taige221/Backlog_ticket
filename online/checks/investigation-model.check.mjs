@@ -65,6 +65,59 @@ async function round(state, result, settings = env) {
   return request;
 }
 
+test('a ToDo permission question finishes with the partial answer, with no ticket generation, correction or audit', async () => {
+  const messages = [{ role: 'user', text: '告诉我todo画面左侧的电子申请做成展示权限是什么',
+    images: [{ name: 'todo.png', text: '書類と電子申請を作成' }] }];
+  const request = { mode: 'conversation', messages };
+  const project = { key: 'SMAROMU', name: 'ROMU' };
+  const options = { ...scope('auto'), projectKey: project.key, projectName: project.name };
+  const state = createInvestigation(env, request, options);
+  for (const patch of [{ language: 'ja' }, { template: '旧模板' }, { previous: draft },
+    { messages: [...messages, { role: 'assistant', text: '推测' }] },
+    { messages: [{ role: 'user', text: '问题', images: [{ name: 'todo.png', dataUrl: 'bad' }] }] }]) {
+    assert.throws(() => createInvestigation(env, { ...request, ...patch }, options), { status: 400 });
+  }
+  const select = await round(state, { repositories: ['ui'] });
+  const choice = JSON.parse(select.body.messages[1].content[0].text);
+  assert.deepEqual(choice.project, project);
+  assert.deepEqual(choice.messages, messages);
+  const lookup = await round(state, [call('search_code', { repository: 'ui', query: 'TODOKEDE' })]);
+  const hit = { repository: 'ui', path: 'screens/Todo.tsx' };
+  receiveTools(state, [{ items: [{ ...hit, line: 1, text: 'const canCreate = admin || has("TODOKEDE");' }] }]);
+  const loadFile = await round(state, [call('read_file', { repository: 'ui', fileId: 1 })]);
+  receiveTools(state, [{ ...hit, start: 1, totalLines: 2,
+    text: '1: const canCreate = admin || has("TODOKEDE");\n2: <button disabled={!canCreate}>書類と電子申請を作成</button>\n' }]);
+  const text = '已显示的「書類と電子申請を作成」仅管理员或拥有 TODOKEDE 权限时可点击，其他人看到的是禁用按钮。哪些手续会显示该区域还无法确认。';
+  const answer = await round(state, { text, reasoning: 'PRIVATE', description: 'PRIVATE' });
+  for (const { body } of [lookup, loadFile, answer]) {
+    assert.deepEqual(JSON.parse(body.messages[1].content[0].text).messages, messages);
+    assert.doesNotMatch(JSON.stringify(body), /起票|工单|草稿|写作规则|backlog-ticket|technical-writing|验收条件/);
+  }
+  assert.equal(state.usage.rounds, 4);
+  assert.deepEqual(state.result, { text });
+  assert.equal(state.candidate, undefined);
+  assert.equal(state.fix, undefined);
+  await assert.rejects(round(state, { verdict: 'revise', issues: ['condition'] }), { status: 409 });
+});
+
+test('source conversation keeps read and disclosure checks without falling back to the original question as an answer', async () => {
+  const chat = { mode: 'conversation', messages: [{ role: 'user', text: '解释一下导出范围。' }] };
+  const state = createInvestigation(env, chat, scope());
+  await round(state, [search]);
+  receiveTools(state, [hits]);
+  const noRead = structuredClone(state);
+  await round(noRead, { text: '全部导出' });
+  assert.equal(noRead.result, undefined);
+  await round(state, [load]);
+  receiveTools(state, [read]);
+  for (const value of [draft, { text: '' }, ...[line, file.path, 'read_file', 'https://example.org',
+    'Bearer synthetic-test-token', '#image(sample.png)'].map(text => ({ text }))]) {
+    await assert.rejects(round(state, value), { status: 502 });
+    assert.equal(state.result, undefined);
+    assert.equal(state.fix, undefined);
+  }
+});
+
 test('automatic scope narrows later requests and a batched investigation produces only a draft', async () => {
   const state = start('auto');
   const choice = await round(state, { repositories: ['ui'] });

@@ -94,6 +94,7 @@ const screenshot = { name: '导出.png', mimeType: 'image/png', buffer: Buffer.f
 test('new visits start in chat while editor reload, old drafts, images and history survive', () =>
   withBrowser({ chat: true, create: true }, async ({ f, ctx, p, L, val, saved, ready, layout }) => {
     await L('chat-message').waitFor();
+    assert.equal(await L('chat-source').isVisible(), false);
     await L('chat-direct').click();
     await L('editor').waitFor();
     await L('draft-title').fill('CSV 导出条件');
@@ -231,18 +232,175 @@ async function sourceFixture(f) {
 async function investigationFixture(f, finding) {
   await sourceFixture(f);
   f.provider.overrides.set('model', model => {
-    const data = JSON.parse(model.messages[1].content[0].text);
-    if (model.messages[0].content.includes('调查草稿核验')) {
-      const line = data.lines.find(l => l.field === 'description');
-      return respond({ verdict: 'pass', checks: [{ id: line.id, basis: 'source', refs: [[1, 1]] }] });
-    }
+    if (model.model === 'sample/vision') return respond({ text: '截图只显示第一页。' });
+    if (model.messages[0].content.includes('只决定本次调查仓库范围')) return respond({ repositories: ['web'] });
+    assert.doesNotMatch(model.messages[0].content, /调查草稿核验|修订被退回的草稿/);
     if (!model.tools) return respond({ text: '收到' });
     const count = model.messages.filter(m => m.role === 'tool').length;
     if (!count) return respond({ repository: 'web', query: 'exportRows' }, 'search_code');
     if (count === 1) return respond({ repository: 'web', fileId: 1 }, 'read_file');
-    return respond({ ...draft, description: finding });
+    return respond({ text: finding });
   });
 }
+
+async function configureSources(L, mode) {
+  await L('chat-source').click();
+  await L('chat-scope-mode').selectOption(mode);
+  if (mode === 'manual') {
+    assert.equal(await L('chat-save-scope').isEnabled(), false);
+    await L('chat-repositories').getByRole('checkbox', { name: /界面/ }).check();
+  }
+  await L('chat-save-scope').click();
+}
+
+test('first question can investigate selected code directly and the scope stays with its chat', () =>
+  withBrowser({ chat: true, source: true }, async ({ f, L, p, layout }) => {
+    const finding = '仅导出当前页。';
+    await investigationFixture(f, finding);
+    const starts = [];
+    p.on('request', r => {
+      if (r.url().endsWith('/investigate') && r.postDataJSON().op === 'start') starts.push(r.postDataJSON());
+    });
+    const idle = async () => {
+      await L('chat-stop').waitFor({ state: 'hidden', timeout: 30000 });
+      assert.equal(await L('chat-error').textContent(), '');
+    };
+    assert.match(await L('chat-source').innerText(), /不查源码/);
+    await configureSources(L, 'manual');
+    assert.equal(f.provider.modelCalls.length, 0);
+    assert.equal(starts.length, 0);
+    assert.match(await L('chat-send').innerText(), /发送并调查/);
+    await L('chat-message').fill(question);
+    await L('chat-message').press('Enter');
+    await idle();
+    assert.equal(starts.length, 1);
+    assert.equal(starts[0].mode, 'manual');
+    assert.deepEqual(starts[0].repositories, ['web']);
+    assert.equal(starts[0].input.mode, 'conversation');
+    assert.deepEqual(starts[0].input.messages.map(m => m.text), [question]);
+    assert.ok(f.provider.modelCalls[0].tools, 'no preliminary chat call');
+    assert.match(await L('chat-messages').innerText(), /仅导出当前页/);
+    assert.equal(await L('chat-include').isChecked(), false);
+    await p.reload();
+    await L('chat-source').waitFor();
+    await idle();
+    assert.match(await L('chat-source').innerText(), /1 个仓库/);
+    await L('chat-source').click();
+    assert.ok(await L('chat-repositories').getByRole('checkbox', { name: /界面/ }).isChecked());
+    await L('chat-scope-mode').selectOption('off');
+    await L('chat-close').click();
+    await L('chat-followup').click();
+    assert.equal(await L('chat-source').isVisible(), false);
+    await L('chat-message').fill('解释刚才的结论');
+    await L('chat-send').click();
+    await idle();
+    assert.equal(starts.length, 1);
+    assert.ok(f.provider.modelCalls.at(-1).messages[1].content[0].text.includes(finding));
+    assert.match(await L('chat-send').innerText(), /发送并调查/);
+    await L('chat-summarize').click();
+    await idle();
+    assert.equal(starts.length, 1);
+    assert.doesNotMatch(f.provider.modelCalls.at(-1).messages[1].content[0].text, /仅导出当前页|解释刚才的结论/);
+    await L('chat-new').click();
+    await idle();
+    assert.match(await L('chat-source').innerText(), /不查源码/);
+    await L('chat-list').getByText(question).click();
+    await idle();
+    assert.match(await L('chat-source').innerText(), /1 个仓库/);
+    await p.setViewportSize({ width: 390, height: 844 });
+    await layout();
+    await configureSources(L, 'off');
+    await L('chat-message').fill('普通问题');
+    await L('chat-send').click();
+    await idle();
+    assert.equal(starts.length, 1);
+    assert.ok(f.provider.modelCalls.at(-1).messages[1].content[0].text.includes('普通问题'));
+  }));
+
+test('automatic scope uses the source selector, including image notes, without a chat round', () =>
+  withBrowser({ chat: true, source: true }, async ({ f, L, p }) => {
+    await investigationFixture(f, '代码只处理当前页。');
+    const starts = [];
+    p.on('request', r => {
+      if (r.url().endsWith('/investigate') && r.postDataJSON().op === 'start') starts.push(r.postDataJSON());
+    });
+    await configureSources(L, 'auto');
+    await L('chat-files').setInputFiles(screenshot);
+    await L('chat-message').fill(question);
+    await L('chat-send').click();
+    await L('chat-stop').waitFor({ state: 'hidden', timeout: 30000 });
+    assert.equal(await L('chat-error').textContent(), '');
+    assert.equal(starts.length, 1);
+    assert.equal(starts[0].mode, 'auto');
+    assert.deepEqual(starts[0].repositories, []);
+    assert.equal(starts[0].input.messages[0].images[0].text, '截图只显示第一页。');
+    assert.equal(f.provider.modelCalls[0].model, 'sample/vision');
+    assert.match(f.provider.modelCalls[1].messages[0].content, /只决定本次调查仓库范围/);
+    assert.match(await L('chat-messages').innerText(), /代码只处理当前页/);
+  }));
+
+test('a revoked repository blocks source sends before vision and retains the question and screenshot', () =>
+  withBrowser({ chat: true, source: true }, async ({ f, L, val }) => {
+    await investigationFixture(f, '仅导出当前页。');
+    await configureSources(L, 'manual');
+    await f.db.prepare('DELETE FROM source_grants').run();
+    await L('chat-files').setInputFiles(screenshot);
+    await L('chat-message').fill(question);
+    await L('chat-send').click();
+    await L('chat-stop').waitFor({ state: 'hidden' });
+    assert.match(await L('chat-error').textContent(), /不可用/);
+    assert.equal(await val('chat-message'), question);
+    assert.equal(await L('chat-pending').locator('img').count(), 1);
+    assert.equal(f.provider.modelCalls.length, 0);
+    await configureSources(L, 'off');
+    assert.equal(await val('chat-message'), question);
+  }));
+
+test('configured source retry asks for a scope and never replays the question as ordinary chat', () =>
+  withBrowser({ chat: true, source: true }, async ({ f, L }) => {
+    await investigationFixture(f, '仅导出当前页。');
+    const normal = f.provider.overrides.get('model');
+    f.provider.overrides.set('model', model => model.messages[0].content.includes('只决定本次调查仓库范围')
+      ? respond({ repositories: [] }) : normal(model));
+    await configureSources(L, 'auto');
+    await L('chat-message').fill(question);
+    await L('chat-send').click();
+    await L('chat-retry').waitFor({ timeout: 15000 });
+    assert.equal(f.provider.modelCalls.length, 1);
+    await L('chat-retry').click();
+    await L('chat-scope-mode').selectOption('manual');
+    assert.equal(f.provider.modelCalls.length, 1);
+    await L('chat-repositories').getByRole('checkbox', { name: /界面/ }).check();
+    await L('chat-start-investigation').click();
+    await L('chat-stop').waitFor({ state: 'hidden', timeout: 30000 });
+    assert.equal(await L('chat-error').textContent(), '');
+    assert.equal(await L('chat-messages').getByText(question, { exact: true }).count(), 1);
+    assert.match(await L('chat-messages').innerText(), /仅导出当前页/);
+  }));
+
+test('source setting requires a tools model before sending the question or processing screenshots', () => {
+  const architecture = { input_modalities: ['text'], output_modalities: ['text'] };
+  const models = [{ id: 'sample/text', name: 'Text only', architecture },
+    { id: 'sample/tools', name: 'Tools', architecture, supported_parameters: ['tools'] }];
+  return withBrowser({ chat: true, source: true, models }, async ({ f, L, val, p }) => {
+    await sourceFixture(f);
+    await configureSources(L, 'auto');
+    await L('chat-files').setInputFiles(screenshot);
+    await L('chat-message').fill(question);
+    await L('chat-send').click();
+    await L('chat-error').waitFor();
+    assert.match(await L('chat-error').innerText(), /支持工具调用/);
+    assert.equal(f.provider.modelCalls.length, 0);
+    assert.equal(await val('chat-message'), question);
+    await L('chat-model').click();
+    await L('model-query').fill('sample');
+    assert.equal(await L('model-matches').locator('button[value="sample/text"]').count(), 0);
+    await L('model-matches').locator('button[value="sample/tools"]').click();
+    // The chat updates its label on the dialog's asynchronous close event.
+    await p.locator('#chat-model[title="sample/tools"]').waitFor();
+    assert.equal(await L('chat-model').getAttribute('title'), 'sample/tools');
+  });
+});
 
 async function askAndInvestigate(L, text = question) {
   await L('chat-message').fill(text);
@@ -357,7 +515,7 @@ for (const operation of ['status', 'ack']) test('stopping history recovery durin
     if (operation === 'status') {
       const model = f.provider.overrides.get('model');
       f.provider.overrides.set('model', request => {
-        if (request.messages[0].content.includes('调查草稿核验')) {
+        if (request.tools && request.messages.some(m => m.role === 'tool' && JSON.parse(m.content).text)) {
           dropNextResponse('/api/projects/alpha/investigate');
         }
         return model(request);

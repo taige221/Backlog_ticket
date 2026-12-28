@@ -78,9 +78,11 @@ export async function handleDraft(req, env, { user, hash }, project, operation) 
   const scope = {
     actor, project: project.id, session: hash,
     environment: env.TICKET_ENV, site: env.BACKLOG_ORIGIN, origin: env.PUBLIC_ORIGIN,
-    userId: user.id, projectKey: project.key, remoteId: project.backlogProjectId,
+    userId: user.id, projectKey: project.key, projectName: project.name, remoteId: project.backlogProjectId,
   };
   if (operation === 'investigate') {
+    // Older tabs expect a ticket draft in response to a chat investigation.
+    if (body.op === 'start' && body.input?.purpose === 'conversation') return reply({ error: 'client_outdated' }, 412);
     if (body.op === 'start') env = await withCatalog(env);
     if (!capabilities(env).source && !['ack', 'cancel'].includes(body.op)) return deny(503);
     return reply(await investigate(env, scope, body, req.headers.get('X-Ticket-Editor') === '1'));
@@ -113,7 +115,9 @@ export async function handleDraft(req, env, { user, hash }, project, operation) 
   const editor = operation === 'generate' && req.headers.get('X-Ticket-Editor') === '1';
   if (operation === 'generate') env = await withCatalog(env);
   if (Object.keys(body).some(key => key !== 'job' && key !== 'input')) return deny(400);
-  const call = operation === 'generate' ? prepareGenerate(env, input, { editor, projectKey: project.key }) : prepareAnalyze(env, input);
+  const call = operation === 'generate' ? prepareGenerate(env, input, {
+    editor, projectKey: project.key, projectName: project.name,
+  }) : prepareAnalyze(env, input);
   try {
     return reply(await execute(env.DB, scope, job, operation, call, Number(env.AI_DAILY_LIMIT || 0)));
   } catch (error) {

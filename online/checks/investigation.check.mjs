@@ -159,6 +159,37 @@ test('source selection, tool rounds, draft and review keep one model and effort 
   assert.deepEqual(run.result, draft);
 });
 
+test('conversation investigations return only the answer and never retry as ticket drafts', async t => {
+  const f = await setup(t);
+  const messages = [{ role: 'user', text: '哪些记录能导出？' }];
+  const text = '仅导出所选记录，未选中时的提示尚未查明。';
+  for (const answer of [{ text, reasoning: 'PRIVATE', summary: 'unused' }, draft, { text: path }]) {
+    const before = f.provider.modelCalls.length;
+    f.provider.overrides.set('model', body => {
+      assert.doesNotMatch(body.messages[0].content, /调查草稿核验|修订被退回的草稿|工单内容/);
+      assert.deepEqual(JSON.parse(body.messages[1].content[0].text).messages, messages);
+      return model(body, answer);
+    });
+    let run = await f.post({ ...start(), input: { mode: 'conversation', messages } });
+    for (let i = 0; i < 5; ++i) run = await f.post(step(run));
+    assert.equal(f.provider.modelCalls.length - before, 3);
+    assert.equal(run.needsReview, undefined);
+    assert.doesNotMatch(await f.checkpoint(run.id), /PRIVATE|unused|哪些记录能导出|OnlyForInternalModelContext/);
+    if (answer.text === text) {
+      assert.equal(run.status, 'done');
+      assert.deepEqual(run.result, { text });
+      assert.deepEqual(await f.post({ op: 'status', id: run.id }), run);
+      await f.post({ op: 'ack', id: run.id });
+      assert.equal(await f.checkpoint(run.id), null);
+    } else {
+      assert.equal(run.status, 'failed');
+      assert.equal(run.result, undefined);
+      assert.doesNotMatch(run.message, /工单|草稿/);
+    }
+    assert.equal(await f.countLeases(), 0);
+  }
+});
+
 test('P4 auto scope, search, read and draft survive a new login until local save is acknowledged', async t => {
   const f = await setup(t);
   f.provider.overrides.set('model', model);
