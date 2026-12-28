@@ -162,6 +162,25 @@ test('source conversation keeps read and disclosure checks without falling back 
   }
 });
 
+test('a verified deep component path is a citation, never a blanket exception for encoded content', async () => {
+  const dir = 'src/pages/ProcedureTodoPage/blocks/TodokedeProcedureSection/';
+  const name = dir + 'TodokedeProcedureSection.tsx';
+  const chat = { mode: 'conversation', messages: [{ role: 'user', text: '请给出相关路径和行号' }] };
+  const state = createInvestigation(env, chat, scope());
+  await round(state, [search]);
+  receiveTools(state, [{ ...hits, items: hits.items.map(item => ({ ...item, path: name })) }]);
+  await round(state, [call('read_file', { repository: 'ui', fileId: 1, start: 12 })]);
+  receiveTools(state, [{ ...read, path: name }]);
+  const answer = '依据 `' + name + ':38-41` 判断权限。';
+  const ok = structuredClone(state);
+  await round(ok, answer);
+  assert.equal(ok.result.text, answer);
+  for (const raw of [name.replace('.tsx', '.txt'), dir + 'TodokedeCreateSection.tsx',
+    answer + ' Bearer synthetic-test-token', answer + ' https://example.org', answer + ' ' + 'A'.repeat(81)]) {
+    await assert.rejects(round(structuredClone(state), raw), { modelFailure: 'conversation_disclosure' });
+  }
+});
+
 test('automatic scope narrows later requests and a batched investigation produces only a draft', async () => {
   const state = start('auto');
   const choice = await round(state, { repositories: ['ui'] });

@@ -263,7 +263,7 @@ async function step(env, scope, body, previous, onText) {
           const emit = state.chat && check && onText ? async delta => {
             text += delta;
             const end = text.lastIndexOf('\n') + 1;
-            if (end <= sent || text.length > 40000 || Date.now() - checked < 350 || !safeSourceText(text)) return;
+            if (end <= sent || text.length > 40000 || Date.now() - checked < 350 || !safeSourceText(text, state.paths)) return;
             // An explicit revocation must end the run and discard its private
             // state, never look like an interrupted provider stream.
             const grant = await check.statement.all();

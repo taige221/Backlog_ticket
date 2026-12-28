@@ -242,15 +242,23 @@ function screenSourceOutput(state, output, authored, origin) {
 }
 
 // Screen public content separately from the stricter ticket writing policy.
-export function safeSourceText(text) {
+export function safeSourceText(text, paths = []) {
+  // Deep relative paths can resemble base64. Exempt only a complete path
+  // returned by the pinned tools, and only from the encoded-blob check.
+  for (const { 0: token, index } of text.matchAll(/[A-Za-z0-9+/_=-]{80,}/g)) {
+    if (!paths.some(([, path]) => {
+      const offset = path.indexOf(token);
+      return offset >= 0 && path.includes('/') && text.startsWith(path, index - offset);
+    })) return false;
+  }
   const internal = /<\/?(?:[|｜]?tool|reasoning|analysis|think|script)\b|"(?:tool_calls|reasoning_details|tool_call_id)"\s*:|"(?:fileId|repository)"\s*:[^\n]*"(?:fileId|repository|arguments)"\s*:/i;
   return !secret.test(text) && !imageData.test(text) && !internal.test(text) &&
-    !/!\[|#image\(|(?:https?:\/\/|www\.)|(?:^|[\s(])\/\/[a-z\d]+\.[a-z]|[A-Za-z0-9+/_=-]{80,}|(?:%[\da-f]{2}){12}|(?:\\[ux][\da-f]{2,4}){6}/i.test(text);
+    !/!\[|#image\(|(?:https?:\/\/|www\.)|(?:^|[\s(])\/\/[a-z\d]+\.[a-z]|(?:%[\da-f]{2}){12}|(?:\\[ux][\da-f]{2,4}){6}/i.test(text);
 }
 
-function sourceAnswer(raw) {
+function sourceAnswer(raw, paths) {
   const answer = conversationAnswer(raw, { source: true });
-  if (!safeSourceText(answer.text)) {
+  if (!safeSourceText(answer.text, paths)) {
     throw Object.assign(new Error('Protected content'), { status: 502, modelFailure: 'conversation_disclosure' });
   }
   return answer;
@@ -454,7 +462,7 @@ export async function modelRound(env, state, { fetchImpl = fetch, images = [], o
   requireValue(finish === 'stop' && typeof message.content === 'string' && message.content.trim());
   if (selecting) selectScope(state, message.content);
   else if (!canDraft) state.choose = choose;
-  else if (state.chat) state.result = sourceAnswer(message.content);
+  else if (state.chat) state.result = sourceAnswer(message.content, state.paths);
   else if (checking) applyAudit(state, prompt, message.content);
   else {
     if (correcting) {
