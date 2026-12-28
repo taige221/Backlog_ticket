@@ -58,7 +58,8 @@ async function round(state, result, settings = env) {
     return Response.json({
       choices: [{ finish_reason: tools ? 'tool_calls' : 'stop',
         message: { role: 'assistant', reasoning: 'PRIVATE_REASONING',
-          ...(tools ? { content: 'PRIVATE_PREFACE', tool_calls: result } : { content: JSON.stringify(result) }) } }],
+          ...(tools ? { content: 'PRIVATE_PREFACE', tool_calls: result } :
+            { content: typeof result === 'string' ? result : JSON.stringify(result) }) } }],
       usage: { prompt_tokens: 13, completion_tokens: 7, cost: 0.125 },
     });
   } });
@@ -88,7 +89,12 @@ test('a ToDo permission question finishes with the partial answer, with no ticke
   receiveTools(state, [{ ...hit, start: 1, totalLines: 2,
     text: '1: const canCreate = admin || has("TODOKEDE");\n2: <button disabled={!canCreate}>書類と電子申請を作成</button>\n' }]);
   const text = '已显示的「書類と電子申請を作成」仅管理员或拥有 TODOKEDE 权限时可点击，其他人看到的是禁用按钮。哪些手续会显示该区域还无法确认。';
-  const answer = await round(state, { text, reasoning: 'PRIVATE', description: 'PRIVATE' });
+  const structured = structuredClone(state);
+  await round(structured, { text, reasoning: 'PRIVATE', description: 'PRIVATE' });
+  assert.deepEqual(structured.result, { text });
+  const answer = await round(state, text);
+  assert.equal(answer.body.response_format, undefined);
+  assert.match(answer.body.messages.at(-1).content, /纯文本回答/);
   for (const { body } of [lookup, loadFile, answer]) {
     assert.deepEqual(JSON.parse(body.messages[1].content[0].text).messages, messages);
     assert.doesNotMatch(JSON.stringify(body), /起票|工单|草稿|写作规则|backlog-ticket|technical-writing|验收条件/);
@@ -110,6 +116,12 @@ test('source conversation keeps read and disclosure checks without falling back 
   assert.equal(noRead.result, undefined);
   await round(state, [load]);
   receiveTools(state, [read]);
+  for (const raw of [line, file.path, 'read_file', 'https://example.org', '<think>PRIVATE</think>正文',
+    'Bearer synthetic-test-token', '#image(sample.png)', '{"text":"partial', '[{"text":"PRIVATE"}]',
+    '结果如下\n{"repository":"ui","fileId":1}', '```json\n{"summary":"PRIVATE"}\n```']) {
+    await assert.rejects(round(state, raw), { status: 502 });
+    assert.equal(state.result, undefined);
+  }
   for (const value of [draft, { text: '' }, ...[line, file.path, 'read_file', 'https://example.org',
     'Bearer synthetic-test-token', '#image(sample.png)'].map(text => ({ text }))]) {
     await assert.rejects(round(state, value), { status: 502,

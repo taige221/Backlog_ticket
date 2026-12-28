@@ -272,10 +272,14 @@ export function conversationContext(body) {
   return context;
 }
 
-export function conversationAnswer(raw, limit = limits.message) {
+export function conversationAnswer(raw, { plainText = false, limit = limits.message } = {}) {
   try {
-    const result = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
-    return { text: string(result.text, limit, true).trim() };
+    const content = raw.trim();
+    // An investigation can finish with prose. Never display a malformed
+    // envelope, other fields from a structured reply, or an echoed tool call.
+    const text = plainText && !/^(?:\{|\[|"|```)/.test(content) ? content :
+      JSON.parse(content.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')).text;
+    return { text: string(text, limit, true).trim() };
   } catch { fail(502, 'conversation_format'); }
 }
 

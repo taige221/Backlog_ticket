@@ -110,6 +110,11 @@ function model(body, result = draft) {
   }
   assert.equal(previous.tool_call_id, 'call_read_file');
   assert.ok(data.text.includes(marker));
+  if (typeof result === 'string') {
+    assert.equal(body.response_format, undefined);
+    return Response.json({ choices: [{ finish_reason: 'stop',
+      message: { role: 'assistant', content: result, reasoning: 'PRIVATE' } }] });
+  }
   return reply(result);
 }
 
@@ -163,7 +168,7 @@ test('conversation investigations return only the answer and never retry as tick
   const f = await setup(t);
   const messages = [{ role: 'user', text: '哪些记录能导出？' }];
   const text = '仅导出所选记录，未选中时的提示尚未查明。';
-  for (const answer of [{ text, reasoning: 'PRIVATE', summary: 'unused' }, draft, { text: path }]) {
+  for (const answer of [text, { text, reasoning: 'PRIVATE', summary: 'unused' }, draft, { text: path }]) {
     const before = f.provider.modelCalls.length;
     f.provider.overrides.set('model', body => {
       assert.doesNotMatch(body.messages[0].content, /调查草稿核验|修订被退回的草稿|工单内容/);
@@ -175,7 +180,7 @@ test('conversation investigations return only the answer and never retry as tick
     assert.equal(f.provider.modelCalls.length - before, 3);
     assert.equal(run.needsReview, undefined);
     assert.doesNotMatch(await f.checkpoint(run.id), /PRIVATE|unused|哪些记录能导出|OnlyForInternalModelContext/);
-    if (answer.text === text) {
+    if (answer === text || answer.text === text) {
       assert.equal(run.status, 'done');
       assert.deepEqual(run.result, { text });
       assert.deepEqual(await f.post({ op: 'status', id: run.id }), run);

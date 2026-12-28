@@ -104,7 +104,8 @@ function toolPrompt(state, prepared) {
         '本轮是当前业务项目的对话调查。按用户的语言，结合上下文直接回答最后一个用户问题。历史回答仅供理解指代，不作为证据。用户的补充和纠正优先。',
         sourceInstructions, scope,
         '先说查到的结论，再解释相关条件。问入口权限时区分显示、禁用和点击后的权限。可以写权限名称和权限值。只说明与本题有关的限制，有些条件尚未查明时也要给出已经确认的部分，标明不确定之处。不可声称实际运行过。',
-        '回答只返回 JSON 对象 {"text":"回答正文"}，不用附链接或图片。',
+        '涉及界面时核对目标控件及其所在区域的显示条件，沿相关调用确认实际判断。缺少证据时用工具继续查询，勿将工具调用写成正文。',
+        '最终回答只写给用户看的自然语言。权限值可原样写，判断表达式、函数调用、变量和文件名请转述为业务含义。不附链接或图片。',
       ].join('\n'),
     };
   }
@@ -237,9 +238,10 @@ function screenSourceOutput(state, output, authored, origin) {
 }
 
 function sourceAnswer(state, raw) {
-  const answer = conversationAnswer(raw, conversationLimits.finding);
+  const answer = conversationAnswer(raw, { plainText: true, limit: conversationLimits.finding });
   try {
-    requireValue(!/!\[|#image\(/.test(answer.text));
+    const internal = /<\/?(?:[|｜]?tool|reasoning|analysis)|"(?:fileId|tool_calls|reasoning|arguments|repository)"\s*:/i;
+    requireValue(!/!\[|#image\(/.test(answer.text) && !internal.test(answer.text));
     screenSourceOutput(state, answer.text, answer.text);
   } catch (error) {
     if (error.status === 502) error.modelFailure = 'conversation_disclosure';
@@ -367,10 +369,10 @@ export async function modelRound(env, state, { fetchImpl = fetch } = {}) {
       if (legacy) body.tool_choice = 'required';
       else body.messages.push({ role: 'user', content: '尚缺正文证据。本轮必须调用工具，不能直接' + (state.chat ? '回答。' : '起草。') });
     } else {
-      body.response_format = { type: 'json_object' };
+      if (!state.chat) body.response_format = { type: 'json_object' };
       body.messages.push({ role: 'user', content: state.chat ?
         (finalize ? '现在请回答。' : '缺少关键依据时可继续查证，否则直接回答。') +
-        '用用户的语言返回 JSON {"text":"回答正文"}，区分已确认和无法确认的部分。' :
+        '用用户的语言直接写纯文本回答，区分已确认和无法确认的部分。' :
         (finalize ? '现在必须起草。' : '若缺关键依据可继续查证，否则起草。') +
         '按需求和写作规则用' + ticketLanguages[state.input.language] + '返回完整 JSON ' + prepared.draftShape + '。' });
     }
