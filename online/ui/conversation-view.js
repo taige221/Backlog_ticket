@@ -354,7 +354,9 @@ export function conversationView({ signal, on, capabilities, project, actions })
     el('chat-source').setAttribute('aria-label', '调查源码，' + sourceLabel);
     el('chat-source-label').textContent = sourceLabel;
     el('chat-send-label').textContent = source ? '发送并调查' : '发送';
-    el('chat-hint').textContent = source ? hint + '发送后会调查源码，相关代码片段将发送给所选模型，可能多轮调用。' : normalHint;
+    el('chat-hint').textContent = source ? hint + '发送后会调查源码，相关代码片段将发送给所选模型，可能多轮调用。' :
+      normalHint + (canInclude ? '可直接追问，模型会收到已有调查回答。' : '');
+    el('chat-followup').textContent = source ? '仅本轮不查源码' : '仅对话内追问';
     el('chat-model').textContent = model?.name || '选择模型';
     el('chat-model').title = model?.id || '请选择模型';
     if (renderedModel !== model?.id) {

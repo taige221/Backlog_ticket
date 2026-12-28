@@ -300,7 +300,7 @@ test('first question can investigate selected code directly and the scope stays 
     await L('chat-summarize').click();
     await idle();
     assert.equal(starts.length, 1);
-    assert.doesNotMatch(f.provider.modelCalls.at(-1).messages[1].content[0].text, /仅导出当前页|解释刚才的结论/);
+    assert.match(f.provider.modelCalls.at(-1).messages[1].content[0].text, /仅导出当前页.*解释刚才的结论/);
     await L('chat-new').click();
     await idle();
     assert.match(await L('chat-source').innerText(), /不查源码/);
@@ -423,12 +423,11 @@ async function investigation(args, finding) {
   assert.ok((await L('chat-messages').innerText()).includes(finding), await L('chat-error').textContent());
 }
 
-test('a long verified report remains intact for explicit follow-up only', () =>
+test('ordinary follow-up and summary remember a long investigation without a special action', () =>
   withBrowser({ chat: true, source: true }, async args => {
     const { f, L } = args;
     const finding = '仅导出当前页。' + ' The export function accepts visible records only.'.repeat(247);
     await investigation(args, finding);
-    await L('chat-followup').click();
     await L('chat-message').fill('请解释');
     await L('chat-send').click();
     await L('chat-stop').waitFor({ state: 'hidden' });
@@ -437,7 +436,7 @@ test('a long verified report remains intact for explicit follow-up only', () =>
     assert.ok(payload().includes(finding));
     await L('chat-summarize').click();
     await L('chat-stop').waitFor({ state: 'hidden' });
-    assert.ok(!payload().includes(finding));
+    assert.ok(payload().includes(finding));
   }));
 
 test('a failed conversation save retains the finished investigation until reload and durable save', () =>

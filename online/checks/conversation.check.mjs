@@ -65,11 +65,11 @@ test('finding boundaries use the projected conversation including its label and 
   const user = text => ({ role: 'user', text });
   const item = { kind: 'investigation', role: 'assistant', text: '调'.repeat(40000), runId: 'run' };
   const messages = [user('问'.repeat(12000)), item, user('补'.repeat(8000 - findingPrefix.length))];
-  const result = () => conversationMessages({ messages }, item);
+  const result = () => conversationMessages({ messages });
   assert.equal(result()[1].finding, item.text);
   messages.at(-1).text += '多';
   assert.throws(result, { code: 'CONTEXT_TOO_LONG' });
-  assert.equal(conversationMessages({ messages }).length, 2);
+  assert.equal(conversationMessages({ messages }, false).length, 2);
   messages[0].text += '多';
   assert.throws(() => conversationMessages({ messages }), /12000/);
   messages[0].text = '提问';
@@ -77,11 +77,16 @@ test('finding boundaries use the projected conversation including its label and 
   assert.throws(result, /40000/);
 });
 
-test('explicit follow-up only includes the selected run and never enters the business report', () => {
+test('conversation and later searches retain the exchange without including it in the ticket', () => {
   const finding = { role: 'assistant', kind: 'investigation', runId: 'new', text: '已核实' };
   const thread = { messages: [{ role: 'user', text: '业务描述' }, finding,
     { role: 'assistant', text: '其他调查的回答', context: 'followup', followupFor: 'old' },
     { role: 'user', text: '请解释', context: 'followup', followupFor: 'new' }] };
-  assert.deepEqual(conversationMessages(thread, finding).map(m => m.finding ?? m.text), ['业务描述', '已核实', '请解释']);
-  assert.doesNotMatch(report(thread), /已核实|其他调查|请解释/);
+  assert.deepEqual(conversationMessages(thread).map(m => m.finding ?? m.text), ['业务描述', '已核实', '请解释']);
+  thread.messages.push({ role: 'assistant', text: '解释结论', context: 'grounded', followupFor: 'new' },
+    { role: 'user', text: '那第二个呢？', context: 'business' });
+  assert.deepEqual(investigationMessages(thread).map(m => m.finding ?? m.text),
+    ['业务描述', '已核实', '请解释', '解释结论', '那第二个呢？']);
+  assert.deepEqual(conversationMessages(thread, false).map(m => m.text), ['业务描述', '那第二个呢？']);
+  assert.doesNotMatch(report(thread), /已核实|其他调查|请解释|解释结论/);
 });

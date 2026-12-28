@@ -92,6 +92,16 @@ test('a ToDo permission question finishes with the partial answer, with no ticke
   const structured = structuredClone(state);
   await round(structured, { text, reasoning: 'PRIVATE', description: 'PRIVATE' });
   assert.deepEqual(structured.result, { text });
+  for (const usage of [{ rounds: 7 }, { tokens: 82000 }]) {
+    const nearLimit = structuredClone(state);
+    Object.assign(nearLimit.usage, usage);
+    const final = await round(nearLimit, text);
+    assert.equal(final.body.tools, undefined);
+    assert.equal(final.body.response_format, undefined);
+    assert.doesNotMatch(JSON.stringify(final.body), /Todo\.tsx|search_code|read_file/);
+    assert.match(final.body.messages.at(-2).content, /canCreate/);
+    assert.deepEqual(nearLimit.result, { text });
+  }
   const answer = await round(state, text);
   assert.equal(answer.body.response_format, undefined);
   assert.match(answer.body.messages.at(-1).content, /纯文本回答/);

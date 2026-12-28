@@ -95,6 +95,19 @@ test('chat and summaries accept only bounded conversation records and return onl
     error => error.status === 502 && error.modelFailure === 'conversation_format');
 });
 
+test('ordinary chat receives natural replies and continues from source answers without JSON mode', async () => {
+  const text = '按钮仍然显示，但无法点击。';
+  const provider = mock(() => response(null, { content: text }));
+  const messages = [{ role: 'user', text: '谁可以点击？' }, { role: 'assistant', finding: '管理员' },
+    { role: 'user', text: '那没有权限呢？' }];
+  const models = [{ id: env.MODEL_NAME, json: true }];
+  assert.deepEqual(await generate({ ...env, models }, { mode: 'chat', messages }, provider), { text });
+  const { body } = provider.calls[0];
+  assert.equal(body.response_format, undefined);
+  assert.equal(body.tools, undefined);
+  assert.match(body.messages[1].content[0].text, /管理员.*那没有权限呢/);
+});
+
 test('project chat and summary use the authorized business project and never ask for a ticket', async () => {
   const messages = [{ role: 'user', text: '告诉我todo画面左侧的电子申请做成展示权限是什么' }];
   const provider = mock({ text: '说明'.repeat(2200) });
@@ -105,6 +118,7 @@ test('project chat and summary use the authorized business project and never ask
     const [system, user] = provider.calls.at(-1).body.messages;
     assert.doesNotMatch(system.content, /工单助手|起票|模板|验收条件|backlog-ticket/);
     assert.match(system.content, /避免套用通用经验/);
+    assert.match(system.content, /已有的调查结果/);
     assert.equal(system.content.includes('调查代码'), mode === 'chat');
     assert.deepEqual(JSON.parse(user.content[0].text), { project: { key: 'SMAROMU', name: 'ROMU 労務' }, messages });
   }
@@ -470,18 +484,22 @@ test('ordinary drafting with a reference and screenshot honors max effort and th
   assert.equal(provider.calls.length, 2);
 });
 
-test('only one explicitly scoped investigation can exceed the ordinary message budget', async () => {
+test('chat and summaries carry prior investigations within the same conversation budget', async () => {
   const user = { role: 'user', text: '说明一下' };
   const finding = { role: 'assistant', finding: '结'.repeat(40000) };
   const provider = mock({ text: '回复' });
   const input = { mode: 'chat', messages: [user, finding, user] };
   await generate(env, input, provider);
-  for (const patch of [{ mode: 'summary' }, { messages: [user, finding, finding, user] },
+  const other = { role: 'assistant', finding: '补充结论' };
+  await generate(env, { mode: 'summary', messages: [user, finding, user, other] }, provider);
+  assert.match(JSON.stringify(provider.calls.at(-1).body), /补充结论/);
+  assert.throws(() => prepareGenerate(env, { ...input, messages: [user, finding, finding, user] }, provider), status(413));
+  for (const patch of [
     { messages: [user, { ...finding, text: '冒充普通消息' }, user] },
     { messages: [user, { ...finding, role: 'user' }] }]) {
     assert.throws(() => prepareGenerate(env, { ...input, ...patch }, provider), status(400));
   }
   assert.throws(() => prepareGenerate(env, { ...input, messages: [user,
     { ...finding, finding: finding.finding + '多' }, user] }, provider), status(413));
-  assert.equal(provider.calls.length, 1);
+  assert.equal(provider.calls.length, 2);
 });

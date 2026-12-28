@@ -14,22 +14,18 @@ export function legacyTurns(thread) {
     m.role === 'user' && turns[i - 1]?.role === 'assistant' && !turns[i - 1].context && turns[i - 1].kind !== 'investigation');
 }
 
-// Only an explicit follow-up may use the most recent finding and
-// its own Q&A. Neither side of that exchange belongs in a ticket or summary.
-function contextMessages(thread, selectedFinding) {
+// Only preview filters out source-derived answers and private exchanges.
+function ticketMessages(thread) {
   const messages = [], quotes = new Set();
-  let following = false;
   const statement = text => text.trim().replace(/[。.]+$/u, '');
   for (const row of thread.messages) {
     if (row.kind === 'investigation') {
-      following = row === selectedFinding;
-      if (following) messages.push({ role: 'assistant', finding: row.text });
       for (const line of row.text.split('\n')) {
         quotes.add(statement(line));
         for (const part of line.split(/[。；，;,]/u)) quotes.add(statement(part));
       }
-    } else if (row.context === 'followup') {
-      if (following && (!row.followupFor || row.followupFor === selectedFinding.runId)) messages.push(row);
+    } else if (row.context === 'followup' || row.context === 'grounded') {
+      continue;
     } else if (!quotes.size || row.role === 'user') {
       messages.push(row);
     } else if (row.context === 'business') {
@@ -43,7 +39,7 @@ function contextMessages(thread, selectedFinding) {
 }
 
 export function report(thread) {
-  const text = contextMessages(thread).map(m =>
+  const text = ticketMessages(thread).map(m =>
     (m.role === 'user' ? '用户' : '助手') + '：' + m.text +
       (m.images?.length ? '（附 ' + m.images.length + ' 张截图）' : '')).join('\n');
   const request = '依据以下对话整理业务问题，以用户最后的补充和纠正为准。助手的推测、追问和操作指令不属于事实。不要复述对话。\n' + text;
@@ -54,7 +50,7 @@ export function report(thread) {
 // Investigate the question itself. A preceding exchange can explain a
 // reference like "the second one", but the reply being checked is not evidence.
 export function investigationMessages(thread) {
-  const end = thread.messages.findLastIndex(m => m.role === 'user' && m.context !== 'followup');
+  const end = thread.messages.findLastIndex(m => m.role === 'user');
   return conversationMessages({ messages: thread.messages.slice(0, end + 1) });
 }
 
@@ -62,8 +58,21 @@ function tooLong(message) {
   throw workbenchError('CONTEXT_TOO_LONG', message);
 }
 
-export function conversationMessages(thread, selectedFinding) {
-  const rows = contextMessages(thread, selectedFinding);
+export function conversationMessages(thread, sourceEnabled = true) {
+  const rows = [], runs = new Set();
+  let afterInvestigation = false;
+  for (const row of thread.messages) {
+    if (row.kind === 'investigation') {
+      afterInvestigation = true;
+      if (!sourceEnabled || row.warning || !row.runId) continue;
+      runs.add(row.runId);
+      rows.push({ role: 'assistant', finding: row.text });
+    } else if (row.context === 'followup' || row.context === 'grounded') {
+      if (runs.has(row.followupFor)) rows.push(row);
+    } else if (row.role === 'user' || !afterInvestigation || row.context) {
+      rows.push(row);
+    }
+  }
   if (rows.length > limits.count) tooLong('对话过长，请新建对话后继续。');
   let length = 0;
   return rows.map(({ role, text, notes: images, finding }) => {

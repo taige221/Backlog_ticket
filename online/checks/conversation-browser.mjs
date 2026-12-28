@@ -195,23 +195,25 @@ await withBrowser({ chat: true, source: true, create: true }, async ({ f, p, L, 
   assert.equal(requests.length, investigationCount);
   await send('下一步需要确认什么？');
   const privateTurns = /导出函数|页面可见行|解释刚才|追问专用|这个规则还适用/;
-  assert.doesNotMatch(JSON.stringify(history.at(-1)), privateTurns);
+  assert.ok(history.at(-1).some(m => m.text.includes(finding)));
+  assert.ok(history.at(-1).some(m => m.text === paraphrase));
   await send('后者。');
   assert.ok(await L('chat-include').isVisible());
   assert.equal(await L('chat-include').isChecked(), false);
   await click('chat-summarize');
   await idle();
-  assert.equal(JSON.stringify(history.at(-1)).includes(finding), false);
-  assert.doesNotMatch(JSON.stringify(history.at(-1)), privateTurns);
-  assert.deepEqual(history.at(-1).slice(-3).map(m => [m.role, m.text]), [
-    ['assistant', clarification], ['user', '后者。'], ['assistant', '好的，验收时用 xlsx 格式。'],
+  assert.equal(JSON.stringify(history.at(-1)).includes(finding), true);
+  assert.ok(history.at(-1).at(-3).text.endsWith(clarification));
+  assert.deepEqual(history.at(-1).slice(-2).map(m => [m.role, m.text]), [
+    ['user', '后者。'], ['assistant', '好的，验收时用 xlsx 格式。'],
   ]);
   await click('chat-preview');
   await draftReady();
   assert.equal(JSON.stringify(drafts.at(-1)).includes(finding), false);
   assert.doesNotMatch(JSON.stringify(drafts.at(-1)), privateTurns);
   assert.doesNotMatch(await val('request'), privateTurns);
-  assert.ok(drafts.at(-1).report.includes(clarification + '\n用户：后者。\n助手：好的，验收时用 xlsx 格式。'));
+  assert.ok(drafts.at(-1).report.includes('用户：后者。'));
+  assert.ok(!drafts.at(-1).report.includes(paraphrase));
   assert.ok(JSON.stringify(drafts.at(-1)).includes('26 条'));
   assert.equal(await val('category'), '5');
   assert.equal(await val('draft-title'), '【导出】导出数据不完整');
@@ -223,7 +225,7 @@ await withBrowser({ chat: true, source: true, create: true }, async ({ f, p, L, 
   await L('confirm-create').waitFor();
   assert.doesNotMatch(await L('submission-description').textContent(), /导出函数|页面可见行|静态/);
   await click('dismiss-submit');
-  console.log('PASS ordinary follow-ups, summary and submission preview are isolated from the investigation');
+  console.log('PASS conversation and summary remember source answers while ticket preview stays separate');
   await click('source-view');
   await L('draft-body').fill('手工编辑的正文');
   await L('assignee').selectOption('1');
@@ -237,12 +239,12 @@ await withBrowser({ chat: true, source: true, create: true }, async ({ f, p, L, 
   await chat();
   await L('chat-include').check();
   await send('还要保留筛选条件。');
-  assert.doesNotMatch(JSON.stringify(history.at(-1)), /导出函数|页面可见行/);
+  assert.ok(JSON.stringify(history.at(-1)).includes(finding));
   assert.equal(await L('chat-include').isChecked(), true);
   await click('chat-summarize');
   await idle();
   assert.equal(await L('chat-include').isChecked(), true);
-  assert.ok(!JSON.stringify(history.at(-1)).includes(finding));
+  assert.ok(JSON.stringify(history.at(-1)).includes(finding));
   p.once('dialog', d => d.accept());
   await click('chat-preview');
   await draftReady();
@@ -295,12 +297,12 @@ await withBrowser({ chat: true, source: true, create: true }, async ({ f, p, L, 
   const repeated = requests.findLast(r => r.op === 'start');
   assert.equal(repeated.input.language, undefined);
   assert.equal(repeated.input.messages.at(-1).text, '还要保留筛选条件。');
-  assert.doesNotMatch(JSON.stringify(repeated.input), privateTurns);
+  assert.ok(repeated.input.messages.some(m => m.finding === finding));
   assert.equal(await L('chat-include').isChecked(), false);
   await click('chat-followup');
   await send('もう一度説明してください。');
   assert.ok(history.at(-1).some(m => m.text.includes(repeatedAnswer)));
-  assert.doesNotMatch(JSON.stringify(history.at(-1)), privateTurns);
+  assert.ok(history.at(-1).some(m => m.text.includes(finding)));
   await L('chat-include').check();
   p.once('dialog', dialog => dialog.accept());
   await click('chat-preview');
@@ -803,13 +805,11 @@ await withBrowser({ chat: true }, async ({ f, p, L, val }) => {
   await L('chat-pending').getByLabel('移除 legacy.png').click();
   assert.equal(await val('chat-message'), '上次中断的提问');
   await L('chat-legacy').waitFor();
-  for (const action of ['chat-summarize', 'chat-preview', 'chat-send']) {
-    await L(action).click();
-    await L('chat-clarification').waitFor();
-    assert.ok((await L('chat-legacy-turns').innerText()).includes(clarification));
-    assert.match(await L('chat-legacy-turns').innerText(), /后者/);
-    await L('chat-close').click();
-  }
+  await L('chat-preview').click();
+  await L('chat-clarification').waitFor();
+  assert.ok((await L('chat-legacy-turns').innerText()).includes(clarification));
+  assert.match(await L('chat-legacy-turns').innerText(), /后者/);
+  await L('chat-close').click();
   assert.equal(turns.length, 2);
   assert.deepEqual(reports, []);
   const correction = '验收时使用 xlsx 格式。';

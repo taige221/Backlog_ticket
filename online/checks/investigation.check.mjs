@@ -173,21 +173,32 @@ test('conversation investigations return only the answer and never retry as tick
     f.provider.overrides.set('model', body => {
       assert.doesNotMatch(body.messages[0].content, /调查草稿核验|修订被退回的草稿|工单内容/);
       assert.deepEqual(JSON.parse(body.messages[1].content[0].text).messages, messages);
+      if (!body.tools) {
+        assert.match(body.messages.at(-1).content, /重新概括/);
+        assert.doesNotMatch(JSON.stringify(body), /PRIVATE|unused|导出为空|read_file/);
+        return reply(answer);
+      }
       return model(body, answer);
     });
     let run = await f.post({ ...start(), input: { mode: 'conversation', messages } });
     for (let i = 0; i < 5; ++i) run = await f.post(step(run));
     assert.equal(f.provider.modelCalls.length - before, 3);
     assert.equal(run.needsReview, undefined);
-    assert.doesNotMatch(await f.checkpoint(run.id), /PRIVATE|unused|哪些记录能导出|OnlyForInternalModelContext/);
     if (answer === text || answer.text === text) {
       assert.equal(run.status, 'done');
+      assert.doesNotMatch(await f.checkpoint(run.id), /PRIVATE|unused|哪些记录能导出|OnlyForInternalModelContext/);
       assert.deepEqual(run.result, { text });
       assert.deepEqual(await f.post({ op: 'status', id: run.id }), run);
       await f.post({ op: 'ack', id: run.id });
       assert.equal(await f.checkpoint(run.id), null);
     } else {
+      assert.equal(run.status, 'ready');
+      assert.equal(run.result, undefined);
+      assert.ok(!JSON.parse(await f.checkpoint(run.id)).state.result);
+      run = await f.post(step(run));
+      assert.equal(f.provider.modelCalls.length - before, 4);
       assert.equal(run.status, 'failed');
+      assert.doesNotMatch(await f.checkpoint(run.id), /PRIVATE|unused|哪些记录能导出|OnlyForInternalModelContext/);
       assert.equal(run.result, undefined);
       assert.doesNotMatch(run.message, /工单|草稿/);
       assert.match(run.message, answer === draft ? /格式无效/ : /不能直接展示/);
@@ -196,6 +207,31 @@ test('conversation investigations return only the answer and never retry as tick
     }
     assert.equal(await f.countLeases(), 0);
   }
+});
+
+test('an unusable conversation answer gets one separately authorized plain response using only read evidence', async t => {
+  const f = await setup(t);
+  const answer = '只有已选择的记录会导出。';
+  const rejected = 'UNSAFE_REPLY ' + path;
+  f.provider.overrides.set('model', body => {
+    if (body.tools) return model(body, { text: rejected });
+    assert.match(body.messages.at(-1).content, /重新概括/);
+    assert.match(body.messages.at(-2).content, /return selectedRows/);
+    assert.doesNotMatch(JSON.stringify(body), /UNSAFE_REPLY|read_file|调查草稿核验/);
+    return reply({ text: answer });
+  });
+  let run = await f.post({ ...start(), input: { mode: 'conversation', messages: [{ role: 'user', text: '导出哪些记录？' }] } });
+  for (let i = 0; i < 5; i++) run = await f.post(step(run));
+  assert.equal(run.status, 'ready');
+  assert.equal(run.usage.rounds, 3);
+  assert.doesNotMatch(await f.checkpoint(run.id), /UNSAFE_REPLY/);
+  run = await f.post(step(run));
+  assert.equal(run.status, 'done');
+  assert.deepEqual(run.result, { text: answer });
+  assert.equal(run.usage.rounds, 4);
+  assert.equal(run.usage.tools, 2);
+  assert.equal(f.provider.modelCalls.length, 4);
+  await f.post({ op: 'ack', id: run.id });
 });
 
 test('P4 auto scope, search, read and draft survive a new login until local save is acknowledged', async t => {

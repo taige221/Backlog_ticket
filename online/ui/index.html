@@ -136,12 +136,12 @@
           <div id="chat-messages" role="log" aria-label="对话记录"></div>
           <div id="chat-next" hidden>
             <div id="chat-legacy" class="notice" hidden>
-              旧版 AI 回复可能含有调查内容，后续不会自动引用。请核对其中的选项和已确认的需求。
+              旧版回复可能含有调查内容，起票前可核对已确认的需求。
               <button id="chat-review-legacy" type="button" class="outline" aria-haspopup="dialog">核对旧对话</button>
             </div>
             <label id="chat-inclusion" hidden><input id="chat-include" type="checkbox">起票预览时附上本次调查原文</label>
             <div class="chat-options">
-              <button type="button" id="chat-followup" class="outline" hidden>基于调查结果追问</button>
+              <button type="button" id="chat-followup" class="outline" hidden>仅本轮不查源码</button>
               <button type="button" id="chat-investigate" class="outline" aria-haspopup="dialog">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16"/></svg>调查代码
               </button>
@@ -159,7 +159,7 @@
         </div>
         <div id="chat-compose">
           <div id="chat-followup-hint" hidden>
-            <span>本次提问会向所选模型发送最近的调查结论和相关追问。追问内容不会写入工单。</span>
+            <span>本轮沿用对话中的调查结果，不重新查源码。此次追问不加入起票预览。</span>
             <button id="chat-exit-followup" class="subtle" type="button">取消追问</button>
           </div>
           <textarea id="chat-message" rows="2" aria-label="对话消息" aria-describedby="chat-hint"></textarea>

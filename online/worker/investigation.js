@@ -247,7 +247,14 @@ async function step(env, scope, body, previous) {
         try {
           await modelRound(env, state);
         } catch (error) {
-          if (state.chat) throw error;
+          if (state.chat) {
+            // Only a definite, unusable answer can trigger one new claim.
+            // Keep no rejected model content and never replay a network error.
+            if (state.restate || !['conversation_disclosure', 'conversation_format'].includes(error.modelFailure) ||
+                state.usage.rounds >= limit.rounds || state.usage.tokens >= limit.tokens) throw error;
+            state.restate = true;
+            return;
+          }
           // Deliver only an already screened draft. Complete the normal
           // post-call grant check, budget check and conditional save below.
           const invalidAudit = state.candidate && error.status === 502 && !error.uncertain;

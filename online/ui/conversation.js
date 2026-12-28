@@ -173,7 +173,7 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
         ...(source?.runId && { followupFor: source.runId }) };
       // Validate the projected context before paid screenshot recognition.
       const projected = { messages: [...thread.messages, turn] };
-      conversationMessages(projected, source);
+      conversationMessages(projected, !!capabilities.source);
       if (scope) {
         notify('正在确认调查范围…');
         if (!await prepareInvestigation(task)) return;
@@ -201,10 +201,12 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
     }
     task.throwIfAborted();
     notify(mode === 'summary' ? '正在总结对话…' : '正在思考…');
-    const messages = conversationMessages(thread, source);
+    const messages = conversationMessages(thread, !!capabilities.source);
     const result = await api.converse({ mode, messages, ...selected }, options(task));
-    await answer(task, mode, { ...result, context: followup ? 'followup' : 'business',
-      ...(source?.runId && { followupFor: source.runId }) });
+    // Source-informed replies stay in the conversation, outside ticket input.
+    const prior = capabilities.source && thread.messages.findLast(m => m.kind === 'investigation' && !m.warning && m.runId);
+    await answer(task, mode, { ...result, context: followup ? 'followup' : prior ? 'grounded' : 'business',
+      ...(prior && { followupFor: prior.runId }) });
   }
   function recoverInvestigation(task, confirmStop) {
     return restoreConversation({ api, store, thread, task, confirmStop,
@@ -285,10 +287,6 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
     await showEditor(draft.rootId, true);
   }
 
-  function withContext(action, label) {
-    if (legacyTurns(thread).length) return view.reviewLegacy();
-    return run(action, label);
-  }
   const actions = {
     input(value) { thread.input = value; changed(); },
     attach(incoming) {
@@ -333,10 +331,10 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
       render();
       el('chat-message').focus();
     },
-    send: () => withContext(task => ask(task)),
+    send: () => run(task => ask(task)),
     retry: () => thread.messages.at(-1)?.kind === 'sourceRequest' ? actions.inspect() :
-      withContext(task => ask(task, 'chat', true)),
-    summarize: () => withContext(task => ask(task, 'summary')),
+      run(task => ask(task, 'chat', true)),
+    summarize: () => run(task => ask(task, 'summary')),
     configure: () => run(configure, '正在读取可用仓库…'),
     saveScope(scope) {
       thread.sourceScope = scope;
@@ -346,11 +344,11 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
       render();
       el('chat-message').focus({ preventScroll: true });
     },
-    inspect: () => withContext(inspect, '正在读取可用仓库…'),
+    inspect: () => run(inspect, '正在读取可用仓库…'),
     investigate: scope => run(task => investigate(task, scope), '正在确认调查范围…'),
     stop: () => controller?.abort(),
     include(value) { thread.include = value && !!finding(); changed(true); },
-    preview: () => withContext(preview),
+    preview: () => legacyTurns(thread).length ? view.reviewLegacy() : run(preview),
     newChat: () => run(() => select()),
     select: id => run(task => select(id, task)),
     remove: () => run(async task => {
