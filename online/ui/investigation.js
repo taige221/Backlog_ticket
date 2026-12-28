@@ -15,7 +15,7 @@ const describe = state => [range(state.repositories), usage(state.usage)].filter
 
 // The two flows use identical step IDs, polling and lost-response reconciliation.
 // Only a user-confirmed recovery in the editor may replay an unknown paid step.
-async function driveInvestigation({ api, task, id, input, start, retry, notify, rejected, beforeStep }) {
+async function driveInvestigation({ api, task, id, input, start, retry, notify, rejected, beforeStep, stream, pictures }) {
   const get = () => api.investigate({ op: 'status', id }, task);
   let state, step;
   if (start) {
@@ -41,7 +41,10 @@ async function driveInvestigation({ api, task, id, input, start, retry, notify, 
     }
     retry = undefined;
     if (beforeStep) await beforeStep();
-    try { state = await api.investigate(step, task); }
+    try {
+      state = await api.investigate(pictures && !state.toolStep ? { ...step, pictures } : step, task, stream);
+      stream?.('');
+    }
     catch (error) {
       task.throwIfAborted();
       if ([400, 403, 404, 413, 429].includes(error.status)) throw error;
@@ -60,7 +63,7 @@ function conversationResult(state) {
   const text = state.result?.text ?? state.result?.description;
   if (typeof text !== 'string' || !text.trim()) throw new Error('未收到有效的调查回答，请重试。');
   return {
-    runId: state.id, text,
+    runId: state.id, text, ...(state.result.reading && { reading: state.result.reading }),
     report: '静态调查，未运行验证 · ' + describe(state), warning,
   };
 }
@@ -148,14 +151,14 @@ export async function restoreConversation({ api, store, thread, task, save, conf
   return { restored: true };
 }
 
-export async function investigateConversation({ api, store, thread, task, body, selection, notify, save }) {
+export async function investigateConversation({ api, store, thread, task, body, selection, notify, save, stream, pictures }) {
   const id = crypto.randomUUID();
   await store.beginThreadRun(thread, { id });
   const checkThread = () => store.checkThreadRun(thread, id);
   let retain = false;
   try {
     const { state } = await driveInvestigation({
-      api, task, id, input: body, start: selection, notify, beforeStep: checkThread,
+      api, task, id, input: body, start: selection, notify, beforeStep: checkThread, stream, pictures,
     });
     if (state.status === 'unknown') throw new Error('本轮结果未知，已停止。重新调查可能再次计费。');
     if (state.status !== 'done') throw new Error(state.message ||

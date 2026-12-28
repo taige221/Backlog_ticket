@@ -62,6 +62,7 @@ export async function withBrowser(options, run) {
       for (const name of [
         'origin',
         'sec-fetch-site',
+        'accept',
         'x-ticket-logout',
         'x-ticket-action',
         'x-ticket-partition',
@@ -88,7 +89,10 @@ export async function withBrowser(options, run) {
       const out = Object.fromEntries(r.headers);
       if (r.headers.has('set-cookie')) out['set-cookie'] = r.headers.getSetCookie();
       res.writeHead(r.status, out);
-      res.end(Buffer.from(await r.arrayBuffer()));
+      if (r.headers.get('content-type')?.includes('application/x-ndjson')) {
+        for await (const chunk of r.body) res.write(chunk);
+        res.end();
+      } else res.end(Buffer.from(await r.arrayBuffer()));
     } catch (e) {
       errors.push(e.message);
       res.writeHead(500).end();

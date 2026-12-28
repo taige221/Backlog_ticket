@@ -12,7 +12,7 @@ const respond = (value, tool) => Response.json({
   usage: { total_tokens: 20, cost: 0.001 },
   choices: [{ finish_reason: tool ? 'tool_calls' : 'stop', message: { role: 'assistant',
     ...(tool ? { tool_calls: [{ id: tool, type: 'function',
-      function: { name: tool, arguments: JSON.stringify(value) } }] } : { content: JSON.stringify(value) }),
+      function: { name: tool, arguments: JSON.stringify(value) } }] } : { content: value.text ?? JSON.stringify(value) }),
   } }],
 });
 const draft = { summary: '导出数据不完整', description: '导出文件中缺少其他页面的数据。', unknowns: [] };
@@ -232,7 +232,7 @@ async function sourceFixture(f) {
 async function investigationFixture(f, finding) {
   await sourceFixture(f);
   f.provider.overrides.set('model', model => {
-    if (model.model === 'sample/vision') return respond({ text: '截图只显示第一页。' });
+    if (model.model === 'sample/vision') return respond({ text: JSON.stringify({ text: '截图只显示第一页。' }) });
     if (model.messages[0].content.includes('只决定本次调查仓库范围')) return respond({ repositories: ['web'] });
     assert.doesNotMatch(model.messages[0].content, /调查草稿核验|修订被退回的草稿/);
     if (!model.tools) return respond({ text: '收到' });
@@ -422,6 +422,69 @@ async function investigation(args, finding) {
   await L('chat-stop').waitFor({ state: 'hidden', timeout: 30000 });
   assert.ok((await L('chat-messages').innerText()).includes(finding), await L('chat-error').textContent());
 }
+
+test('visual chat and investigation stream public text before completion, preserve JSON and exclude image data from checkpoints', () =>
+  withBrowser({ chat: true, source: true, models: [{ id: 'sample/text', name: 'Visual Chat',
+    architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, supported_parameters: ['tools'] }] },
+  async ({ f, p, L }) => {
+    await sourceFixture(f);
+    const pending = [];
+    const starts = [];
+    p.on('request', request => {
+      if (request.url().endsWith('/investigate') && request.postDataJSON().op === 'start') starts.push(request.postDataJSON());
+    });
+    const json = '{"text":"保持原样","summary":"示例"}';
+    f.provider.overrides.set('model', body => {
+      assert.equal(body.model, 'sample/text');
+      assert.match(body.messages[1].content[1].image_url.url, /^data:image\//);
+      if (body.tools && !body.stream) {
+        if (!body.tools.some(t => t.function.name === 'read_file')) return respond({ repository: 'web', query: 'exportRows' }, 'search_code');
+        return respond({ repository: 'web', fileId: 1 }, 'read_file');
+      }
+      assert.equal(body.stream, true);
+      const gate = Promise.withResolvers();
+      pending.push(gate);
+      return new Response(new ReadableStream({
+        async start(controller) {
+          const send = obj => controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(obj) + '\n\n'));
+          send({ choices: [{ delta: { reasoning: 'PRIVATE', content: '**正在回答**\n\n' } }] });
+          await gate.promise;
+          send({ choices: [{ delta: { content: body.tools ? 'src/Export.ts:1' : json }, finish_reason: 'stop' }] });
+          send({ choices: [], usage: { total_tokens: 50 } });
+          controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
+          controller.close();
+        },
+      }), { headers: { 'content-type': 'text/event-stream' } });
+    });
+    async function observe(index) {
+      try {
+        await p.locator('.chat-stream').getByText('正在回答', { exact: true }).waitFor({ timeout: 10000 });
+        assert.equal(await L('chat-stop').isVisible(), true);
+        assert.doesNotMatch(await L('chat-feed').innerText(), /PRIVATE/);
+        if (index) {
+          assert.doesNotMatch(JSON.stringify(starts), /data:image/);
+          const checkpoint = await f.db.prepare('SELECT data FROM investigations WHERE id=?').bind(starts[0].id).first('data');
+          assert.doesNotMatch(checkpoint, /data:image/);
+        }
+      } finally { pending[index]?.resolve(); }
+      await L('chat-stop').waitFor({ state: 'hidden', timeout: 20000 });
+      assert.equal(await L('chat-error').textContent(), '');
+      assert.equal(await p.locator('.chat-stream').count(), 0);
+    }
+    await L('chat-files').setInputFiles(screenshot);
+    await L('chat-message').fill(question);
+    await L('chat-send').click();
+    await observe(0);
+    assert.ok((await L('chat-messages').innerText()).includes(json));
+    await p.reload();
+    await L('chat-messages').getByText(json, { exact: true }).waitFor();
+    await configureSources(L, 'manual');
+    await L('chat-message').fill('请核查源码');
+    await L('chat-send').click();
+    await observe(1);
+    assert.match(await L('chat-messages').innerText(), /src\/Export.ts:1/);
+    assert.equal(await L('chat-include').isChecked(), false);
+  }));
 
 test('chat, summaries and source answers render safe Markdown on display only, including after reload', () =>
   withBrowser({ chat: true, source: true }, async ({ f, p, L, layout }) => {

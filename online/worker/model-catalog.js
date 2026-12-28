@@ -25,7 +25,7 @@ export function directory(data) {
     const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 160) : id;
     const efforts = supportedEfforts(item.reasoning);
     const limit = item.top_provider?.max_completion_tokens;
-    models.set(id, { id, name, efforts, tools: params.includes('tools'),
+    models.set(id, { id, name, efforts, tools: params.includes('tools'), ...(inputs.includes('image') && { vision: true }),
       ...(params.includes('response_format') && { json: true }),
       ...(Number.isSafeInteger(limit) && limit > 0 && limit < 32768 && { maxTokens: limit }) });
   }
@@ -34,7 +34,7 @@ export function directory(data) {
 
 const enabled = env => env.MODEL_CATALOG === 'openrouter' && modelEnabled(env);
 // Older cached entries do not contain the output modalities needed to filter them.
-const scopeOf = env => digest(JSON.stringify(['text-output-v1', env.TICKET_ENV, env.PUBLIC_ORIGIN, env.MODEL_API_KEY]));
+const scopeOf = env => digest(JSON.stringify(['vision-input-v2', env.TICKET_ENV, env.PUBLIC_ORIGIN, env.MODEL_API_KEY]));
 
 export async function refreshCatalog(env, fetchImpl = fetch) {
   if (!enabled(env)) return;

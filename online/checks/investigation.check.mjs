@@ -20,17 +20,19 @@ function snapshot(id, body) {
 async function login(f, user = 1) {
   const cookie = await f.login(user);
   const { partition, capabilities } = await (await f.request('/api/session', cookie)).json();
-  async function post(body, status = 200, project = 'alpha') {
+  async function post(body, status = 200, project = 'alpha', stream = false) {
     const response = await f.request('/api/projects/' + project + '/investigate', cookie, {
       method: 'POST', body: JSON.stringify(body), headers: {
         Origin: origin, 'Content-Type': 'application/json', 'X-Ticket-Action': 'draft',
         'X-Ticket-Partition': partition, 'X-Ticket-Editor': '1', 'X-Ticket-Client': '3',
+        ...(stream && { Accept: 'application/x-ndjson' }),
       },
     });
     const raw = await response.text();
     assert.equal(response.status, status, body.op + ': ' + raw);
     assert.match(response.headers.get('cache-control'), /no-store/);
     assert.doesNotMatch(raw, /src\/|ExportPanel|exportRows|OnlyForInternalModelContext|RestrictedRepo|private reasoning|synthetic-model|fixture-access|search_code|read_file|tool_calls|p4:/);
+    if (stream) return raw.trim().split('\n').map(line => JSON.parse(line));
     const data = JSON.parse(raw);
     if (status !== 200) assert.deepEqual(data, { error: 'access_denied' });
     return data;
@@ -168,7 +170,7 @@ test('conversation investigations return only the answer and never retry as tick
   const f = await setup(t);
   const messages = [{ role: 'user', text: '哪些记录能导出？' }];
   const text = '仅导出所选记录，未选中时的提示尚未查明。';
-  for (const answer of [text, { text, reasoning: 'PRIVATE', summary: 'unused' }, draft, { text: path }]) {
+  for (const answer of [text, { text, summary: '示例' }, draft, { text: 'Bearer synthetic-test-token' }]) {
     const before = f.provider.modelCalls.length;
     f.provider.overrides.set('model', body => {
       assert.doesNotMatch(body.messages[0].content, /调查草稿核验|修订被退回的草稿|工单内容/);
@@ -184,10 +186,11 @@ test('conversation investigations return only the answer and never retry as tick
     for (let i = 0; i < 5; ++i) run = await f.post(step(run));
     assert.equal(f.provider.modelCalls.length - before, 3);
     assert.equal(run.needsReview, undefined);
-    if (answer === text || answer.text === text) {
+    if (answer === text || answer.text === text || answer === draft) {
       assert.equal(run.status, 'done');
       assert.doesNotMatch(await f.checkpoint(run.id), /PRIVATE|unused|哪些记录能导出|OnlyForInternalModelContext/);
-      assert.deepEqual(run.result, { text });
+      assert.equal(run.result.text, typeof answer === 'string' ? answer : JSON.stringify(answer));
+      assert.ok(run.result.reading);
       assert.deepEqual(await f.post({ op: 'status', id: run.id }), run);
       await f.post({ op: 'ack', id: run.id });
       assert.equal(await f.checkpoint(run.id), null);
@@ -201,7 +204,7 @@ test('conversation investigations return only the answer and never retry as tick
       assert.doesNotMatch(await f.checkpoint(run.id), /PRIVATE|unused|哪些记录能导出|OnlyForInternalModelContext/);
       assert.equal(run.result, undefined);
       assert.doesNotMatch(run.message, /工单|草稿/);
-      assert.match(run.message, answer === draft ? /格式无效/ : /不能直接展示/);
+      assert.match(run.message, /不能直接展示/);
       assert.equal(JSON.stringify(run).includes(path), false);
       assert.deepEqual(await f.post({ op: 'status', id: run.id }), run);
     }
@@ -212,7 +215,7 @@ test('conversation investigations return only the answer and never retry as tick
 test('an unusable conversation answer gets one separately authorized plain response using only read evidence', async t => {
   const f = await setup(t);
   const answer = '只有已选择的记录会导出。';
-  const rejected = 'UNSAFE_REPLY ' + path;
+  const rejected = 'UNSAFE_REPLY Bearer synthetic-test-token';
   f.provider.overrides.set('model', body => {
     if (body.tools) return model(body, { text: rejected });
     assert.match(body.messages.at(-1).content, /重新概括/);
@@ -220,7 +223,7 @@ test('an unusable conversation answer gets one separately authorized plain respo
     assert.doesNotMatch(JSON.stringify(body), /纯文本回答|先给结论|几句简短的业务说明/);
     assert.match(body.messages.at(-2).content, /return selectedRows/);
     assert.doesNotMatch(JSON.stringify(body), /UNSAFE_REPLY|read_file|调查草稿核验/);
-    return reply({ text: answer });
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: answer } }] });
   });
   let run = await f.post({ ...start(), input: { mode: 'conversation', messages: [{ role: 'user', text: '导出哪些记录？' }] } });
   for (let i = 0; i < 5; i++) run = await f.post(step(run));
@@ -229,11 +232,76 @@ test('an unusable conversation answer gets one separately authorized plain respo
   assert.doesNotMatch(await f.checkpoint(run.id), /UNSAFE_REPLY/);
   run = await f.post(step(run));
   assert.equal(run.status, 'done');
-  assert.deepEqual(run.result, { text: answer });
+  assert.equal(run.result.text, answer);
   assert.equal(run.usage.rounds, 4);
   assert.equal(run.usage.tools, 2);
   assert.equal(f.provider.modelCalls.length, 4);
   await f.post({ op: 'ack', id: run.id });
+});
+
+for (const revoke of [false, true]) test('chat stream blocks ' + (revoke ? 'revoked source access' : 'fragmented credentials') + ' before display', async t => {
+  const f = await setup(t);
+  f.provider.overrides.set('model', model);
+  let run = await f.post({ ...start(), input: { mode: 'conversation', messages: [{ role: 'user', text: '导出哪些记录？' }] } });
+  for (let i = 0; i < 4; i++) run = await f.post(step(run));
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  f.provider.overrides.set('model', async body => {
+    assert.ok(body.stream);
+    entered.resolve();
+    await resume.promise;
+    const parts = revoke ? ['UNAUTHORIZED\n'] : ['Bearer syn', 'thetic-test-token\n'];
+    const data = parts.map((content, index) => 'data: ' + JSON.stringify({ choices: [
+      { delta: { content }, finish_reason: index === parts.length - 1 ? 'stop' : null },
+    ] }) + '\n\n').join('');
+    return new Response(data + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+  });
+  const pending = f.post(step(run), 200, 'alpha', true);
+  try {
+    await Promise.race([entered.promise, pending.then(() => assert.fail('missing stream request'))]);
+    if (revoke) await f.db.prepare("DELETE FROM source_grants WHERE subject='1'").run();
+  } finally { resume.resolve(); }
+  const frames = await pending;
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0].result.status, revoke ? 'failed' : 'ready');
+  if (revoke) {
+    assert.equal(await f.countLeases(), 0);
+    assert.doesNotMatch(await f.checkpoint(run.id), /"state"|"result"|OnlyForInternalModelContext/);
+  }
+  assert.doesNotMatch(JSON.stringify(frames) + await f.checkpoint(run.id), /UNAUTHORIZED|synthetic-test-token/);
+});
+
+test('chat reuses verified read ranges only for the same actor and current repository build', async t => {
+  const f = await setup(t);
+  const next = reading => ({ ...start(), reading, input: { mode: 'conversation',
+    messages: [{ role: 'user', text: '说明导出逻辑' }] } });
+  f.provider.overrides.set('model', body => model(body, '导出的是选中记录'));
+  let run = await f.post(next());
+  for (let i = 0; i < 5; i++) run = await f.post(step(run));
+  const { reading } = run.result;
+  assert.ok(reading);
+  await f.post({ op: 'ack', id: run.id });
+  const before = f.provider.modelCalls.length;
+  run = await f.post(next(reading));
+  run = await f.post(step(run));
+  assert.equal(run.usage.tools, 1);
+  assert.equal(f.provider.modelCalls.length, before);
+  f.provider.overrides.set('model', body => {
+    assert.ok(body.messages.some(m => m.role === 'tool' && m.content.includes(marker)));
+    return reply('完成');
+  });
+  run = await f.post(step(run));
+  assert.equal(run.status, 'done');
+  await f.post({ op: 'ack', id: run.id });
+  const other = await otherMember(f);
+  async function noReuse(member, token) {
+    const fresh = await member.post(next(token));
+    assert.deepEqual(JSON.parse(await f.checkpoint(fresh.id)).state.calls, []);
+    await member.post({ op: 'cancel', id: fresh.id });
+  }
+  await noReuse(other, reading);
+  await noReuse(f, 'invalid');
+  await syncRepositories(f.db, 'alpha', [snapshot('web', 'new source')]);
+  await noReuse(f, reading);
 });
 
 test('P4 auto scope, search, read and draft survive a new login until local save is acknowledged', async t => {

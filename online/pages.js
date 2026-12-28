@@ -29,6 +29,7 @@ export default {
           } else headers.set('Content-Type', 'application/json');
           // Older deployments ignore the editor capability and perform their usual formatting.
           if (req.headers.get('X-Ticket-Editor') === '1') headers.set('X-Ticket-Editor', '1');
+          if (req.headers.get('Accept') === 'application/x-ndjson') headers.set('Accept', 'application/x-ndjson');
           const client = req.headers.get('X-Ticket-Client');
           if (client && /^\d{1,6}$/.test(client)) headers.set('X-Ticket-Client', client);
         }

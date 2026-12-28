@@ -45,7 +45,6 @@ export function conversationView({ signal, on, capabilities, project, actions })
   const hint = capabilities.vision ?
     '截图的压缩副本发送给管理员配置的识图模型。所选对话模型接收对话内容和识图摘要。' :
     '对话内容发送给所选模型。';
-  const normalHint = hint + '对话保存在本浏览器。';
   el('chat-intro').textContent = '可以直接提问' + (capabilities.vision ? '，也可以粘贴截图' : '') +
     '。' + (capabilities.source ? '需要核对实现时，可以选择调查源码。' : '');
   el('chat-add').hidden = !capabilities.vision;
@@ -297,6 +296,30 @@ export function conversationView({ signal, on, capabilities, project, actions })
     return row;
   }
 
+  let partial, partialText = '', frame;
+  function stream(delta) {
+    if (!delta || signal.aborted) {
+      cancelAnimationFrame(frame);
+      partial?.remove();
+      partial = frame = undefined;
+      partialText = '';
+      return;
+    }
+    partialText += delta;
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = undefined;
+      const bottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
+      if (!partial) {
+        partial = messageRow({ role: 'assistant', time: Date.now(), text: '' });
+        partial.classList.add('chat-stream');
+        el('chat-messages').after(partial);
+      }
+      renderMarkdown(partial.querySelector('.chat-markdown'), partialText);
+      if (bottom) feed.scrollTop = feed.scrollHeight;
+    });
+  }
+
   function sendState() {
     el('chat-send').disabled = state.busy || (!input.value.trim() && !state.thread.pending.length);
   }
@@ -360,7 +383,9 @@ export function conversationView({ signal, on, capabilities, project, actions })
     el('chat-source').setAttribute('aria-label', '调查源码，' + sourceLabel);
     el('chat-source-label').textContent = sourceLabel;
     el('chat-send-label').textContent = source ? '发送并调查' : '发送';
-    el('chat-hint').textContent = source ? hint + '发送后会调查源码，相关代码片段将发送给所选模型，可能多轮调用。' :
+    const imageHint = model?.vision ? '对话和截图的压缩副本直接发送给所选视觉模型。' : hint;
+    const normalHint = imageHint + '对话保存在本浏览器。';
+    el('chat-hint').textContent = source ? imageHint + '发送后会调查源码，相关代码片段将发送给所选模型，可能多轮调用。' :
       normalHint + (canInclude ? '可直接追问，模型会收到已有调查回答。' : '');
     el('chat-followup').textContent = source ? '仅本轮不查源码' : '仅对话内追问';
     el('chat-model').textContent = model?.name || '选择模型';
@@ -372,8 +397,9 @@ export function conversationView({ signal, on, capabilities, project, actions })
     }
     el('chat-effort-label').hidden = !model?.efforts?.length;
     mode.value = effort || 'auto';
+    el('chat-add').hidden = !canAttach();
     input.placeholder = (thread.followup ? '针对最近的调查结论提问' : messageCount ? '继续追问或补充问题' : '描述遇到的问题') +
-      (capabilities.vision ? '，也可以粘贴或拖入截图…' : '…');
+      (canAttach() ? '，也可以粘贴或拖入截图…' : '…');
     if (input.value !== thread.input) input.value = thread.input;
     input.readOnly = busy;
     sendState();
@@ -399,7 +425,8 @@ export function conversationView({ signal, on, capabilities, project, actions })
     el('chat-send').click();
   });
 
-  if (capabilities.vision) {
+  const canAttach = () => capabilities.vision || state?.model?.vision;
+  if (capabilities.vision || capabilities.models?.some(m => m.vision)) {
     on('chat-add', 'click', () => el('chat-files').click());
     on('chat-files', 'change', event => {
       const files = Array.from(event.target.files);
@@ -409,13 +436,13 @@ export function conversationView({ signal, on, capabilities, project, actions })
     on('chat-panel', 'paste', event => {
       if (!event.clipboardData?.files.length) return;
       event.preventDefault();
-      if (!state.busy) actions.attach(Array.from(event.clipboardData.files));
+      if (canAttach() && !state.busy) actions.attach(Array.from(event.clipboardData.files));
     });
   }
   on('chat-panel', 'dragover', event => {
     if (!event.dataTransfer.types.includes('Files')) return;
     event.preventDefault();
-    if (capabilities.vision && !state.busy) el('chat-compose').classList.add('dragging');
+    if (canAttach() && !state.busy) el('chat-compose').classList.add('dragging');
   });
   on('chat-panel', 'dragleave', event => {
     if (!event.currentTarget.contains(event.relatedTarget)) el('chat-compose').classList.remove('dragging');
@@ -423,12 +450,13 @@ export function conversationView({ signal, on, capabilities, project, actions })
   on('chat-panel', 'drop', event => {
     event.preventDefault();
     el('chat-compose').classList.remove('dragging');
-    if (capabilities.vision && !state.busy && event.dataTransfer.files.length) {
+    if (canAttach() && !state.busy && event.dataTransfer.files.length) {
       actions.attach(Array.from(event.dataTransfer.files));
     }
   });
 
   signal.addEventListener('abort', () => {
+    stream('');
     suspend();
     for (const url of photos.values()) URL.revokeObjectURL(url);
     photos.clear();
@@ -440,5 +468,5 @@ export function conversationView({ signal, on, capabilities, project, actions })
     el('chat-title').title = '';
     el('chat-model').title = '';
   }, { once: true });
-  return { render, scope, suspend, reviewLegacy };
+  return { render, stream, scope, suspend, reviewLegacy };
 }

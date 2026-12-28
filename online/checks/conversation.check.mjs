@@ -42,7 +42,7 @@ test('a selected finding cannot be silently dropped or truncated at the draft si
   await assert.rejects(api.generate(input, { conclusion }), /调查结论.*40000/);
 });
 
-import { conversationMessages, investigationMessages, report } from '../ui/conversation-context.js';
+import { compactMessages, conversationMessages, investigationMessages, report } from '../ui/conversation-context.js';
 import { findingPrefix } from '../ai-limits.js';
 
 test('source questions exclude trailing assistant guesses and use chat capacity instead of the ticket report limit', () => {
@@ -75,6 +75,31 @@ test('finding boundaries use the projected conversation including its label and 
   messages[0].text = '提问';
   item.text += '多';
   assert.throws(result, /40000/);
+});
+
+test('long chat automatically summarizes only the projected prefix and preserves the last question and local history', async () => {
+  const cache = {};
+  const rows = Array.from({ length: 137 }, (_, i) =>
+    ({ role: i % 2 ? 'assistant' : 'user', text: String(i) + '问'.repeat(600) }));
+  const original = structuredClone(rows);
+  let calls = 0;
+  const summarize = async batch => {
+    calls++;
+    assert.equal(batch[0].role, 'user');
+    assert.ok(batch.length <= 120 && batch.reduce((n, r) => n + r.text.length, 0) <= 60000);
+    return '已总结';
+  };
+  const result = await compactMessages(rows, summarize, cache);
+  assert.ok(result.length <= 120);
+  assert.equal(result[1].text, '已总结');
+  assert.equal(result.at(-1), rows.at(-1));
+  assert.deepEqual(rows, original);
+  const count = calls;
+  assert.deepEqual(await compactMessages(rows, summarize, cache), result);
+  assert.equal(calls, count);
+  rows[0].text = '已变化';
+  await compactMessages(rows, summarize, cache);
+  assert.ok(calls > count);
 });
 
 test('conversation and later searches retain the exchange without including it in the ticket', () => {

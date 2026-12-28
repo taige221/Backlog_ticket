@@ -1,12 +1,14 @@
+import { chatPictures } from './ai.js';
+import { readingMarker, reuseReading } from './chat-reading.js';
 import { digest } from './cookies.js';
 import { withCatalog } from './model-catalog.js';
 import { reserve, execute, cancelInvestigation, cancelWaiting } from './queue.js';
 import { investigationSources, sourceCatalog, sourceGuard, pinnedCheck } from './source-d1.js';
-import { createInvestigation, investigationModel, modelRound, receiveTools, reportDraft, toolExcerpts } from './investigation-model.js';
+import { createInvestigation, investigationModel, modelRound, receiveTools, reportDraft, safeSourceText, toolExcerpts } from './investigation-model.js';
 import { createRun, readRun, claimRun, saveRun, endRun, sweepRuns, cancelBeforeStart, executionGuard } from './investigation-store.js';
 
 const operations = {
-  catalog: [], start: ['id', 'input', 'mode', 'repositories'], step: ['id', 'version', 'requestId', 'retry'],
+  catalog: [], start: ['id', 'input', 'mode', 'repositories', 'reading'], step: ['id', 'version', 'requestId', 'retry', 'pictures'],
   status: ['id'], ack: ['id'], cancel: ['id'],
 };
 const uuid = value => typeof value === 'string' &&
@@ -61,7 +63,7 @@ const chatMessages = {
   failed: '本轮调查未能返回可用的回答。请重试或更换模型。',
   choose: '未取得可核对的源码正文。请补充画面或控件原文，或手动选择相关仓库。',
   conversation_format: '模型返回的回答格式无效，请重新调查或更换模型。',
-  conversation_disclosure: '回答包含不能直接展示的内容。请要求模型用业务语言说明，不引用源码或链接。',
+  conversation_disclosure: '回答包含不能直接展示的内容。请移除敏感信息或外部链接后重试。',
 };
 const reviewMessages = {
   checking: '正在核对草稿中的事实、依据和格式。',
@@ -103,6 +105,7 @@ function view(run, status = run?.status) {
   return {
     id: run.id, version: run.version, status, repositories,
     usage: { rounds, tokens, tools, reads, cost },
+    ...(data?.state?.chat && data.state.calls?.length && { toolStep: true }),
     ...(message && { message }), ...(needsReview && { needsReview }), ...(status === 'done' && { result: data.result }),
   };
 }
@@ -124,12 +127,14 @@ function validSelection(rows, ids) {
       ids.some(id => !rows.some(repo => repo.id === id && repo.status !== 'expired'))) reject(403);
 }
 
-async function pin(db, scope, data) {
+async function pin(env, scope, data) {
+  const db = env.DB;
   const ids = data.state.repositories;
   validSelection(data.allowed, ids);
   const lease = await investigationSources(db, scope, ids);
   data.token = lease.token;
   data.selected = lease.snapshots.map(row => ({ ...row, label: data.allowed.find(r => r.id === row.id).label }));
+  await reuseReading(env, scope, data);
   return lease;
 }
 
@@ -145,10 +150,11 @@ async function authorize(db, scope, data, usage) {
 }
 
 async function start(env, scope, body, editor) {
-  const { id, input, mode, repositories } = body;
+  const { id, input, mode, repositories, reading } = body;
+  if (reading !== undefined && (input?.mode !== 'conversation' || typeof reading !== 'string' || reading.length > 3960)) reject();
   if (!['auto','manual'].includes(mode) || !Array.isArray(repositories) ||
       (mode === 'auto' && repositories.length) || !['draft','revise','conversation'].includes(input?.mode)) reject();
-  const hash = await digest(JSON.stringify([mode, repositories, input]));
+  const hash = await digest(JSON.stringify(reading ? [mode, repositories, input, reading] : [mode, repositories, input]));
   const prior = await readRun(env.DB, scope, id, 'start');
   if (prior) {
     if (prior.status === 'cancelled' && prior.hash === '') return view(prior);
@@ -166,8 +172,8 @@ async function start(env, scope, body, editor) {
   // Preserve the start client's formatting contract across resumes. Legacy
   // checkpoints lack this flag and still use the server-side editor.
   if (editor && input.mode !== 'conversation') state.editor = true;
-  const data = { state, allowed, usage: { rounds: 0, tokens: 0, cost: 0, tools: 0, reads: 0 }, pending: [] };
-  if (mode === 'manual') await pin(env.DB, scope, data);
+  const data = { state, allowed, ...(reading && { reading }), usage: { rounds: 0, tokens: 0, cost: 0, tools: 0, reads: 0 }, pending: [] };
+  if (mode === 'manual') await pin(env, scope, data);
   let saved;
   try {
     saved = await createRun(env.DB, scope, { id, hash, data });
@@ -200,7 +206,7 @@ function over(run, limit, beforeModel = false) {
     Date.now() / 1000 - run.created > limit.seconds;
 }
 
-async function step(env, scope, body, previous) {
+async function step(env, scope, body, previous, onText) {
   const db = env.DB, data = previous.data;
   if (previous.version !== body.version ||
       !(previous.status === 'ready' || (previous.status === 'unknown' && body.retry)) ||
@@ -212,10 +218,16 @@ async function step(env, scope, body, previous) {
   const limit = budget(env);
   const { state, usage } = data;
   const model = !state.calls?.length;
+  let images;
   // Tool-only steps deliberately leave the original input and history in D1.
   if (model) {
     env = await withCatalog(env);
-    investigationModel(env, state);
+    const selection = investigationModel(env, state);
+    if (body.pictures !== undefined) {
+      if (!state.chat) reject();
+      const validated = chatPictures(body.pictures, state.input.messages, selection);
+      images = validated.map(({ url }, i) => ({ url, name: body.pictures[i].name }));
+    }
   }
   const lease = !model && data.token
     ? await investigationSources(source, scope, data.selected.map(r => r.id), data.token)
@@ -245,7 +257,22 @@ async function step(env, scope, body, previous) {
       await execute(db, scope, job, 'generate', async () => {
         const firstDraft = state.fallback;
         try {
-          await modelRound(env, state);
+          // Screen complete lines, including earlier chunks, before publishing.
+          // Check the live pinned grant during streaming and again at commit.
+          let text = '', sent = 0, checked = 0;
+          const emit = state.chat && check && onText ? async delta => {
+            text += delta;
+            const end = text.lastIndexOf('\n') + 1;
+            if (end <= sent || text.length > 40000 || Date.now() - checked < 350 || !safeSourceText(text)) return;
+            // An explicit revocation must end the run and discard its private
+            // state, never look like an interrupted provider stream.
+            const grant = await check.statement.all();
+            try { check.verify(grant); } catch { reject(403); }
+            checked = Date.now();
+            onText(text.slice(sent, end));
+            sent = end;
+          } : undefined;
+          await modelRound(env, state, { images, onText: emit });
         } catch (error) {
           if (state.chat) {
             // Only a definite, unusable answer can trigger one new claim.
@@ -271,7 +298,7 @@ async function step(env, scope, body, previous) {
       }, Number(env.AI_DAILY_LIMIT || 0), [executionGuard(run), sourceGuard(scope, ids, data.token)], check);
       if (state.choose) status = 'choose';
       // pin() already reads back all grants and new leases atomically.
-      else if (!check) await pin(source, scope, data);
+      else if (!check) await pin({ ...env, DB: source }, scope, data);
       if (state.result) status = 'done';
     } else {
       if (!lease || state.calls.length > 8) reject();
@@ -301,6 +328,10 @@ async function step(env, scope, body, previous) {
   // Drop prompt, file excerpts and raw provider context as soon as possible.
   let next = data;
   if (status === 'done') {
+    if (state.chat) {
+      const reading = await readingMarker(env, scope, data);
+      if (reading) state.result.reading = reading;
+    }
     const unread = state.repositories.filter(id => !state.readRepositories.includes(id));
     next = { selected: data.selected, token: data.token, usage, result: state.result, unread,
       ...(rejected && { reviewReason: rejected }) };
@@ -321,7 +352,7 @@ async function step(env, scope, body, previous) {
   return view(saved);
 }
 
-export async function investigate(env, scope, body, editor = false) {
+export async function investigate(env, scope, body, editor = false, onText) {
   const { op, id } = body;
   if (typeof op !== 'string' || !Object.hasOwn(operations, op) || Object.keys(body).some(k => k !== 'op' && !operations[op].includes(k)) ||
       (op !== 'catalog' && !uuid(id)) || (op === 'step' && (!uuid(body.requestId) ||
@@ -340,7 +371,7 @@ export async function investigate(env, scope, body, editor = false) {
       if (!ended?.data) await release(env.DB, run.data?.token);
       return view(ended);
     }
-    if (op === 'step') return await step(env, scope, body, run);
+    if (op === 'step') return await step(env, scope, body, run, onText);
     await authorize(env.DB, scope, run.data);
     return view(run);
   } catch (error) {

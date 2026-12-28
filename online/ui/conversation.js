@@ -1,4 +1,5 @@
-import { businessTurns, notes, legacyTurns, report, conversationMessages, investigationMessages } from './conversation-context.js';
+import { imageCopy } from './image.js';
+import { compactMessages, businessTurns, notes, legacyTurns, report, conversationMessages, investigationMessages } from './conversation-context.js';
 import { checkScreenshots } from '../../src/core/limits.js';
 import { conversationView } from './conversation-view.js';
 import { closeBeforeRemoval, investigateConversation, restoreConversation } from './investigation.js';
@@ -10,7 +11,7 @@ const shots = thread => thread.messages.flatMap(m => m.images || []);
 // Older clients saved a user turn before recognizing its images. A project
 // switch could strand that turn in history with no way to remove a bad file.
 function recoverImages(thread) {
-  const unfinished = thread.messages.filter(row => row.images?.some(file =>
+  const unfinished = thread.messages.filter(row => !row.directImages && row.images?.some(file =>
     !row.notes?.some(note => note.name === file.name)));
   if (!unfinished.length) return false;
   thread.messages = thread.messages.filter(row => !unfinished.includes(row));
@@ -24,6 +25,12 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
   const panel = el('chat-panel'), chooser = el('model-search'), effort = el('model-effort');
   const chooserHome = chooser.parentElement;
   let thread = blank(), threads = [], controller, timer, status = '', error = '';
+  let summaryCache = {};
+  const copies = new WeakMap();
+  async function copy(file) {
+    if (!copies.has(file)) copies.set(file, await imageCopy(file));
+    return copies.get(file);
+  }
   let serial = 0, written = 0, saving = Promise.resolve();
   const model = () => capabilities.models?.find(m => m.id === picker.value);
   const checkThread = () => store.checkThread(thread);
@@ -88,6 +95,7 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
     signal.throwIfAborted();
     threads = list;
     thread = saved || blank();
+    summaryCache = {};
     error = '';
     if (recoverImages(thread)) {
       changed(true);
@@ -119,6 +127,7 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
       if (!signal.aborted) failed(task.aborted && reason.code !== 'STOP_UNCONFIRMED' ?
         new Error('已停止等待。已发出的模型请求可能仍会计费。') : reason);
     } finally {
+      view.stream('');
       controller = null;
       notify('');
     }
@@ -145,7 +154,53 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
       await persist();
     }
   }
+  // Text-only models and manual preview still use the existing image notes.
+  // Direct visual chat never needs a second model to answer the question.
+  async function fillNotes(task, turns) {
+    if (!capabilities.vision) return;
+    for (const row of turns) {
+      if (!row.directImages) continue;
+      for (const file of row.images) {
+        if (row.notes?.some(n => n.name === file.name)) continue;
+        notify('正在识别截图「' + file.name + '」…');
+        const { text } = await api.analyze(file, options(task));
+        task.throwIfAborted();
+        (row.notes ??= []).push({ name: file.name, text });
+        changed();
+        await persist();
+      }
+    }
+  }
+  async function context(task, selected, source = false) {
+    const project = () => source ? investigationMessages(thread, { compact: true }) :
+      conversationMessages(thread, !!capabilities.source, { compact: true });
+    let rows = project();
+    if (!model().vision) {
+      const visible = new Set(rows.flatMap(m => (m.images || []).map(i => i.name)));
+      await fillNotes(task, thread.messages.filter(m => m.images?.some(file => visible.has(file.name))));
+      rows = project();
+    }
+    const screenshots = async messages => {
+      if (!model().vision) return;
+      const names = new Set(messages.flatMap(m => (m.images || []).map(i => i.name)));
+      if (!names.size) return;
+      const pictures = [];
+      for (const file of shots(thread)) {
+        if (names.has(file.name)) pictures.push(await copy(file));
+      }
+      return pictures;
+    };
+    if (summaryCache.model !== selected.model) summaryCache = { model: selected.model };
+    const messages = await compactMessages(rows, async batch => {
+      notify('正在压缩较早的对话，原文保留在本机…');
+      const result = await api.converse({ mode: 'summary', ...selected, messages: batch,
+        pictures: await screenshots(batch) }, { ...options(task), onText: () => {} });
+      return result.text;
+    }, summaryCache);
+    return { messages, pictures: await screenshots(messages) };
+  }
   async function answer(task, kind, result) {
+    view.stream('');
     task.throwIfAborted();
     picker.used(picker.value);
     thread.messages.push({ role: 'assistant', kind, time: Date.now(), ...result });
@@ -173,7 +228,7 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
         ...(source?.runId && { followupFor: source.runId }) };
       // Validate the projected context before paid screenshot recognition.
       const projected = { messages: [...thread.messages, turn] };
-      conversationMessages(projected, !!capabilities.source);
+      conversationMessages(projected, !!capabilities.source, { compact: true });
       if (scope) {
         notify('正在确认调查范围…');
         if (!await prepareInvestigation(task)) return;
@@ -185,7 +240,10 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
         }
         task.throwIfAborted();
       }
-      await recognizePending(task);
+      if (model().vision && thread.pending.length) {
+        for (const file of thread.pending) await copy(file);
+        turn.directImages = true;
+      } else await recognizePending(task);
       task.throwIfAborted();
       thread.title ||= text.replace(/\s+/g, ' ').slice(0, 48) || '截图问题';
       thread.messages.push({ ...turn, time: Date.now(), images: thread.pending, notes: thread.pendingNotes });
@@ -200,9 +258,9 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
       if (scope) return investigate(task, scope);
     }
     task.throwIfAborted();
+    const input = await context(task, selected);
     notify(mode === 'summary' ? '正在总结对话…' : '正在思考…');
-    const messages = conversationMessages(thread, !!capabilities.source);
-    const result = await api.converse({ mode, messages, ...selected }, options(task));
+    const result = await api.converse({ mode, ...input, ...selected }, { ...options(task), onText: view.stream });
     // Source-informed replies stay in the conversation, outside ticket input.
     const prior = capabilities.source && thread.messages.findLast(m => m.kind === 'investigation' && !m.warning && m.runId);
     await answer(task, mode, { ...result, context: followup ? 'followup' : prior ? 'grounded' : 'business',
@@ -244,9 +302,14 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
   async function investigate(task, scope) {
     await persist();
     await checkThread();
-    const body = { ...selection(true), mode: 'conversation', messages: investigationMessages(thread) };
+    const selected = selection(true);
+    const { messages, pictures } = await context(task, selected, true);
+    const body = { ...selected, mode: 'conversation', messages };
+    const latest = thread.messages.findLast(m => m.kind === 'investigation');
+    const reading = latest && !latest.warning ? latest.reading : undefined;
     task.throwIfAborted();
-    await investigateConversation({ api, store, thread, task, body, selection: scope, notify,
+    await investigateConversation({ api, store, thread, task, body, selection: { ...scope, reading }, notify,
+      stream: view.stream, pictures,
       save: result => answer(task, 'investigation', result) });
   }
   async function showEditor(id, preview = false) {
@@ -277,6 +340,7 @@ export function conversation({ signal, on, capabilities, project, store, api, pi
     }
     const selected = selection();
     const request = report(thread);
+    await fillNotes(task, businessTurns(thread));
     notify('正在整理工单草稿…');
     const input = { ...selected, request, language, images: notes(thread), mode: 'draft', ordinary: true, format: fields.format };
     const beforeSend = () => store.checkPreview(thread, base);

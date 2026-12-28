@@ -11,7 +11,7 @@ const respond = (value, tool) => Response.json({
   usage: { total_tokens: 20, cost: 0.001 },
   choices: [{ finish_reason: tool ? 'tool_calls' : 'stop', message: { role: 'assistant',
     ...(tool ? { tool_calls: [{ id: tool, type: 'function',
-      function: { name: tool, arguments: JSON.stringify(value) } }] } : { content: JSON.stringify(value) }),
+      function: { name: tool, arguments: JSON.stringify(value) } }] } : { content: value.text ?? JSON.stringify(value) }),
   } }],
 });
 const finding = '导出函数接收的是页面可见行，导出范围仅限当前页面显示的记录。';
@@ -40,7 +40,7 @@ await withBrowser({ chat: true, source: true, create: true }, async ({ f, p, L, 
   provider.overrides.set('model', model => {
     if (model.model === 'sample/vision') {
       vision++;
-      return respond({ text: '导出文件中有 10 行数据。' });
+      return respond({ text: JSON.stringify({ text: '导出文件中有 10 行数据。' }) });
     }
     const system = model.messages[0].content;
     const data = JSON.parse(model.messages[1].content[0].text);
@@ -59,7 +59,7 @@ await withBrowser({ chat: true, source: true, create: true }, async ({ f, p, L, 
       assert.deepEqual(data.project, { key: 'A', name: '票据管理' });
       assert.doesNotMatch(system, /工单助手|backlog-ticket|technical-writing/);
       history.push(data.messages);
-      if (malformed) { malformed = false; return respond({}); }
+      if (malformed) { malformed = false; return respond({ text: '' }); }
       if (system.includes('总结对话')) return respond({ text: '用户希望导出所有页面的数据。' });
       if (data.messages.at(-1).text === explanation) return respond({ text: paraphrase });
       if (data.messages.at(-1).text === '下一步需要确认什么？') {
@@ -717,7 +717,7 @@ await withBrowser({ chat: true }, async ({ f, p, L, val }) => {
   };
   const analyzed = [], turns = [], reports = [];
   f.provider.overrides.set('model', model => {
-    if (model.model === 'sample/vision') return respond({ text: '截图内容' });
+    if (model.model === 'sample/vision') return respond({ text: JSON.stringify({ text: '截图内容' }) });
     const input = JSON.parse(model.messages[1].content[0].text);
     if (!input.messages) {
       reports.push(input.report);

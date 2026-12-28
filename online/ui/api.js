@@ -25,8 +25,33 @@ const generationFailures = {
   upstream: '模型服务未返回可用的正文。原稿已保留，请稍后重试或切换模型。',
 };
 
-export async function request(path, { partition, body, upload, signal, timeout = 20000, keepalive = false } = {}) {
-  const headers = {};
+async function readChat(res, onText) {
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error('Missing chat result');
+      const lines = (pending + value).split('\n');
+      pending = lines.pop();
+      for (const line of lines) {
+        const frame = JSON.parse(line);
+        if (frame.error) {
+          const message = frame.failure === 'truncated' ? '回答达到模型输出上限，请精简提问后重试。' :
+            frame.error === 502 ? generationFailures.conversation_format : messages[frame.error];
+          throw workbenchError('REQUEST_FAILED', message, { status: frame.error });
+        }
+        if (frame.result) return frame.result;
+        if (typeof frame.delta === 'string') onText(frame.delta);
+      }
+    }
+  } finally {
+    reader.cancel().catch(() => {});
+  }
+}
+
+export async function request(path, { partition, body, upload, signal, onText, timeout = 20000, keepalive = false } = {}) {
+  const headers = onText ? { Accept: 'application/x-ndjson' } : {};
   const chat = ['chat', 'summary', 'conversation'].includes(body?.input?.mode);
   if (partition) headers['X-Ticket-Partition'] = partition;
   if (body) {
@@ -70,6 +95,7 @@ export async function request(path, { partition, body, upload, signal, timeout =
       }
       throw workbenchError(code, message || '请求失败，请稍后再试。', { status: res.status, outcome });
     }
+    if (onText && res.headers.get('content-type')?.includes('application/x-ndjson')) return await readChat(res, onText);
     return body?.kind === 'attachment' ? await res.blob() : await res.json();
   } catch (error) {
     if (signal?.aborted || error.status) throw error;
@@ -80,9 +106,9 @@ export async function request(path, { partition, body, upload, signal, timeout =
 
 export function client(project, partition, lifetime, invalidate) {
   const path = '/api/projects/' + encodeURIComponent(project.id) + '/';
-  async function send(operation, body, signal = lifetime, upload) {
+  async function send(operation, body, signal = lifetime, upload, onText) {
     try {
-      return await request(path + operation, { partition, body, signal, upload,
+      return await request(path + operation, { partition, body, signal, upload, onText,
         timeout: operation === 'investigate' && body.op === 'step' ? aiLimits.generate.browserMs :
           aiLimits[operation]?.browserMs ?? (upload || operation === 'create' ? 65_000 : 22_000) });
     } catch (error) {
@@ -95,7 +121,7 @@ export function client(project, partition, lifetime, invalidate) {
   });
   return {
     fields: () => send('fields'),
-    investigate: (body, signal) => send('investigate', body, signal ? AbortSignal.any([lifetime, signal]) : lifetime),
+    investigate: (body, signal, onText) => send('investigate', body, signal ? AbortSignal.any([lifetime, signal]) : lifetime, undefined, onText),
     // A completed run is acknowledged only after the conversation commits.
     // An explicit stop can still release a lease during navigation.
     closeConversationInvestigation: (id, complete, signal) => request(path + 'investigate', {

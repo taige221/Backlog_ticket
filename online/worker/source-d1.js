@@ -114,7 +114,7 @@ export async function investigationSources(db, viewer, ids, token) {
   if (!lease) deny();
   return {
     token: lease.token, check: lease.check, release: lease.release,
-    snapshots: lease.scope.map(({id, checkedAt}) => ({id, checkedAt})),
+    snapshots: lease.scope.map(({id, build, checkedAt}) => ({id, build, checkedAt})),
     run: calls => consume(db, lease.scope, calls, lease.check, { ai: true }),
   };
 }

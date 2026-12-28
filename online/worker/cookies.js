@@ -12,11 +12,12 @@ export const sessionLifetime = 8 * 3600;
 export const tokenType = 'ticket-backlog-tokens';
 export const pendingType = 'ticket-pending';
 export const pendingLifetime = 60;
+export const readingType = 'source-reading';
 export const receiptType = 'ticket-receipt';
 export const receiptLifetime = 600;
 const lifetimes = new Map([
   [stateCookie, stateLifetime], [pendingType, pendingLifetime], [sessionCookie, sessionLifetime],
-  [tokenType, sessionLifetime], [receiptType, receiptLifetime],
+  [readingType, sessionLifetime], [tokenType, sessionLifetime], [receiptType, receiptLifetime],
 ]);
 
 // Cache only the imported deployment key. Never share a request's identity, cookie, or grants.

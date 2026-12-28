@@ -79,13 +79,12 @@ test('a ToDo permission question finishes with the partial answer, with no ticke
     assert.throws(() => createInvestigation(env, { ...request, ...patch }, options), { status: 400 });
   }
   const select = await round(state, { repositories: ['ui'] });
-  assert.match(select.body.messages[0].content, /只选负责该界面的仓库/);
+  assert.doesNotMatch(select.body.messages[0].content, /只选负责|只查界面|只查服务|最少必需/);
   const choice = JSON.parse(select.body.messages[1].content[0].text);
   assert.deepEqual(choice.project, project);
   assert.deepEqual(choice.messages, messages);
   const lookup = await round(state, [call('search_code', { repository: 'ui', query: 'TODOKEDE' })]);
-  assert.match(lookup.body.messages[0].content, /区分列表、详情和弹窗/);
-  assert.match(lookup.body.messages[0].content, /父容器.*布局/);
+  assert.doesNotMatch(lookup.body.messages[0].content, /先用 list_files|父容器|按用户给出的页面名称/);
   assert.doesNotMatch(lookup.body.messages[0].content, /TODOKEDE|SMAROMU|ProcedureTodoPage/);
   const hit = { repository: 'ui', path: 'screens/Todo.tsx' };
   receiveTools(state, [{ items: [{ ...hit, line: 1, text: 'const canCreate = admin || has("TODOKEDE");' }] }]);
@@ -94,8 +93,9 @@ test('a ToDo permission question finishes with the partial answer, with no ticke
     text: '1: const canCreate = admin || has("TODOKEDE");\n2: <button disabled={!canCreate}>書類と電子申請を作成</button>\n' }]);
   const text = '已显示的「書類と電子申請を作成」仅管理员或拥有 TODOKEDE 权限时可点击，其他人看到的是禁用按钮。哪些手续会显示该区域还无法确认。';
   const structured = structuredClone(state);
-  await round(structured, { text, reasoning: 'PRIVATE', description: 'PRIVATE' });
-  assert.deepEqual(structured.result, { text });
+  const example = JSON.stringify({ text, description: '业务字段' });
+  await round(structured, example);
+  assert.deepEqual(structured.result, { text: example });
   for (const markdown of ['**TODOKEDE**', '[可用] 管理员', '"权限"', '> 说明\n\n- 可点击\n- 置灰',
     '```text\n允许 → 可点击\n```', '```json\n{"enabled":true}\n```', '| 权限 | 可用 |\n| --- | --- |\n| 管理员 | 是 |']) {
     const markdownState = structuredClone(state);
@@ -106,9 +106,11 @@ test('a ToDo permission question finishes with the partial answer, with no ticke
   Object.assign(continuing.usage, { rounds: 7, tokens: 53036 });
   const child = await round(continuing, [call('list_files', { repository: 'ui', query: 'CreateButton' })]);
   assert.ok(child.body.tools.length);
-  assert.match(child.body.messages[0].content, /子组件.*实际按钮/);
-  for (const [usage, settings] of [[{ rounds: 10 }, env], [{ rounds: 7 }, { ...env, SOURCE_MAX_ROUNDS: '9' }],
-    [{ tokens: 82000 }, env]]) {
+  const room = structuredClone(state);
+  Object.assign(room.usage, { rounds: 10, tokens: 82000 });
+  assert.ok((await round(room, [search])).body.tools);
+  for (const [usage, settings] of [[{ rounds: 11 }, env], [{ rounds: 8 }, { ...env, SOURCE_MAX_ROUNDS: '9' }],
+    [{ tokens: 145000 }, env]]) {
     const nearLimit = structuredClone(state);
     Object.assign(nearLimit.usage, usage);
     const final = await round(nearLimit, text, settings);
@@ -116,7 +118,8 @@ test('a ToDo permission question finishes with the partial answer, with no ticke
     assert.equal(final.body.response_format, undefined);
     assert.match(final.body.messages[0].content, /支持 Markdown/);
     assert.doesNotMatch(JSON.stringify(final.body), /纯文本回答|先给结论|只输出自然语言/);
-    assert.doesNotMatch(JSON.stringify(final.body), /Todo\.tsx|search_code|read_file/);
+    assert.doesNotMatch(JSON.stringify(final.body), /search_code|read_file/);
+    assert.match(final.body.messages.at(-2).content, /screens\/Todo\.tsx/);
     assert.match(final.body.messages.at(-2).content, /canCreate/);
     assert.deepEqual(nearLimit.result, { text });
   }
@@ -145,17 +148,15 @@ test('source conversation keeps read and disclosure checks without falling back 
   assert.equal(noRead.result, undefined);
   await round(state, [load]);
   receiveTools(state, [read]);
-  for (const raw of [line, '```ts\n' + line + '\n```', '```\nBearer synthetic-test-token\n```',
-    file.path, 'read_file', 'https://example.org', '<think>PRIVATE</think>正文',
-    'Bearer synthetic-test-token', '#image(sample.png)', '{"text":"partial', '[{"text":"PRIVATE"}]',
-    '结果如下\n{"repository":"ui","fileId":1}', '```json\n{"summary":"PRIVATE"}\n```']) {
-    await assert.rejects(round(state, raw), { status: 502 });
-    assert.equal(state.result, undefined);
+  for (const raw of [line, '```ts\n' + line + '\n```', file.path, 'read_file', 'src/page.tsx:12 loadPage()',
+    'const onClick = () => openFile();', '[{"text":"示例"}]', '```json\n{"summary":"示例"}\n```']) {
+    const copy = structuredClone(state);
+    await round(copy, raw);
+    assert.deepEqual(copy.result, { text: raw });
   }
-  for (const value of [draft, { text: '' }, ...[line, file.path, 'read_file', 'https://example.org',
-    'Bearer synthetic-test-token', '#image(sample.png)'].map(text => ({ text }))]) {
-    await assert.rejects(round(state, value), { status: 502,
-      modelFailure: value.text ? 'conversation_disclosure' : 'conversation_format' });
+  for (const raw of ['```\nBearer synthetic-test-token\n```', 'https://example.org', '<think>PRIVATE</think>正文',
+    'Bearer synthetic-test-token', '#image(sample.png)', '结果如下\n{"repository":"ui","fileId":1}']) {
+    await assert.rejects(round(state, raw), { status: 502, modelFailure: 'conversation_disclosure' });
     assert.equal(state.result, undefined);
     assert.equal(state.fix, undefined);
   }

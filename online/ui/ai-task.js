@@ -12,13 +12,14 @@ export function waitForQueue(signal) {
 // All queued model requests share the same preflight, post-queue check and
 // cancellation semantics. The caller owns the version check for its input.
 export function queuedTask({ lifetime, send, cancelJob }) {
-  return async function run(action, input, { signal, onQueue, beforeSend } = {}) {
+  return async function run(action, input, { signal, onQueue, beforeSend, onText } = {}) {
     const stop = signal ? AbortSignal.any([lifetime, signal]) : lifetime;
     stop.throwIfAborted();
     const job = crypto.randomUUID();
     const ticket = { action, job };
-    if (action === 'generate' && new TextEncoder().encode(JSON.stringify({ job, input })).length > 1024 * 1024) {
-      throw new Error('本轮生成资料合计超过 1 MiB，请减少关联票或补充资料后重试。');
+    if (action === 'generate' && new TextEncoder().encode(JSON.stringify({ job, input })).length > (onText ? 4 : 1) * 1024 * 1024) {
+      throw new Error(onText ? '本轮对话和截图合计超过 4 MiB，请减少截图后重试。' :
+        '本轮生成资料合计超过 1 MiB，请减少关联票或补充资料后重试。');
     }
     let phase = 'checking';
     try {
@@ -35,7 +36,7 @@ export function queuedTask({ lifetime, send, cancelJob }) {
       // No text or image data has left the browser at this point.
       if (beforeSend) await beforeSend();
       phase = 'sending';
-      return await send(action, { job, input }, stop);
+      return await send(action, { job, input }, stop, undefined, onText);
     } catch (error) {
       // Preserve the original error code. Before dispatch, the model has
       // seen no input, so a queue or draft failure cannot be an image failure.

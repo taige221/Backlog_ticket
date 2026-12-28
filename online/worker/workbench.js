@@ -1,3 +1,4 @@
+import { streamReply } from './chat-stream.js';
 import { reply, deny } from '../http.js';
 import { aiClientVersion } from '../ai-limits.js';
 import { digest } from './cookies.js';
@@ -56,11 +57,19 @@ export async function handleDraft(req, env, { user, hash }, project, operation) 
   const submit = ['preview', 'upload', 'create', 'status', 'reconcile'].includes(operation);
   if (submit && env.ALLOW_CREATE !== 'true') return deny();
   // Five 40,000-character CJK issue bodies alone can occupy 600,000 UTF-8 bytes.
-  const limit = submit ? (operation === 'upload' ? 10 * 1024 * 1024 : 320 * 1024)
+  const streaming = req.headers.get('Accept') === 'application/x-ndjson' && ['generate', 'investigate'].includes(operation);
+  const limit = streaming ? 4 * 1024 * 1024 : submit ? (operation === 'upload' ? 10 * 1024 * 1024 : 320 * 1024)
     : ['generate','investigate'].includes(operation) ? 1024 * 1024 : operation === 'analyze' ? 320 * 1024 : 2048;
   const body = await read(req, limit, operation === 'upload');
   if (!body) return deny(body === null ? 413 : 400);
   // A tab may still have a legacy draft in memory without opening IndexedDB.
+  if (streaming) {
+    const step = operation === 'investigate' && body.op === 'step';
+    if (!step && (operation !== 'generate' || !['chat', 'summary'].includes(body.input?.mode))) return deny(400);
+    // The extra bytes are only for transient compressed screenshots.
+    const plain = step ? { ...body, pictures: undefined } : { ...body, input: { ...body.input, pictures: undefined } };
+    if (new TextEncoder().encode(JSON.stringify(plain)).length > 1024 * 1024) return deny(413);
+  }
   // Check both sides of the queue and each paid investigation step. Allow
   // cancellation and receipt recovery even while old tabs are being retired.
   if ((['queue', 'generate', 'analyze'].includes(operation) ||
@@ -85,6 +94,7 @@ export async function handleDraft(req, env, { user, hash }, project, operation) 
     if (body.op === 'start' && body.input?.purpose === 'conversation') return reply({ error: 'client_outdated' }, 412);
     if (body.op === 'start') env = await withCatalog(env);
     if (!capabilities(env).source && !['ack', 'cancel'].includes(body.op)) return deny(503);
+    if (streaming) return streamReply(onText => investigate(env, scope, body, false, onText));
     return reply(await investigate(env, scope, body, req.headers.get('X-Ticket-Editor') === '1'));
   }
   if (submit) {
@@ -118,6 +128,9 @@ export async function handleDraft(req, env, { user, hash }, project, operation) 
   const call = operation === 'generate' ? prepareGenerate(env, input, {
     editor, projectKey: project.key, projectName: project.name,
   }) : prepareAnalyze(env, input);
+  if (streaming) {
+    return streamReply(onText => execute(env.DB, scope, job, operation, () => call(onText), Number(env.AI_DAILY_LIMIT || 0)));
+  }
   try {
     return reply(await execute(env.DB, scope, job, operation, call, Number(env.AI_DAILY_LIMIT || 0)));
   } catch (error) {

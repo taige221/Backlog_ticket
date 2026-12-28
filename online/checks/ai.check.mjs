@@ -72,7 +72,7 @@ test('validation occurs before spending a model slot, and preparing a request ne
 test('chat and summaries accept only bounded conversation records and return only public text', async () => {
   const messages = [{ role: 'user', text: '', images: [{ name: 'a.png', text: '打印内容为空' }] },
     { role: 'assistant', text: '哪个浏览器？' }, { role: 'user', text: 'Chrome' }];
-  const provider = mock({ text: '  打印文件内容为空。  ', private: 'PRIVATE' });
+  const provider = mock(() => response(null, { content: '  打印文件内容为空。  ', private: 'PRIVATE' }));
   for (const mode of ['chat', 'summary']) {
     assert.deepEqual(await generate(env, { mode, messages }, provider), { text: '打印文件内容为空。' });
     const { body } = provider.calls.at(-1);
@@ -91,7 +91,7 @@ test('chat and summaries accept only bounded conversation records and return onl
   assert.throws(() => prepareGenerate(env, { mode: 'summary', messages: Array(121).fill(messages[2]) }, provider), status(413));
   assert.throws(() => prepareGenerate(env, { mode: 'chat', messages: [{ role: 'user', text: 'x'.repeat(12001) }] }, provider), status(413));
   assert.equal(provider.calls.length, 2);
-  await assert.rejects(generate(env, { mode: 'chat', messages }, mock(draft)),
+  await assert.rejects(generate(env, { mode: 'chat', messages }, mock(() => response(null, { content: '\0' }))),
     error => error.status === 502 && error.modelFailure === 'conversation_format');
 });
 
@@ -108,7 +108,7 @@ test('ordinary chat receives natural replies and continues from source answers w
   assert.match(body.messages[1].content[0].text, /管理员.*那没有权限呢/);
 });
 
-test('chat and summary preserve unstructured answers, Markdown, and old wrapped replies', async () => {
+test('chat and summary preserve unstructured answers, Markdown, and JSON examples verbatim', async () => {
   const messages = [{ role: 'user', text: '介绍一下权限' }];
   for (const text of ['可以。', '[说明](https://example.org)\n\n**TODOKEDE**', '"仅管理员"',
     '```text\nA → B\n```', '```json\n{"enabled":true}\n```', '> 说明\n\n- 第一条\n- 第二条',
@@ -116,13 +116,15 @@ test('chat and summary preserve unstructured answers, Markdown, and old wrapped 
     const provider = mock(() => response(null, { content: text }));
     assert.deepEqual(await generate(env, { mode: 'chat', messages }, provider), { text });
   }
-  const wrapped = mock(() => response(null, { content: '```json\n{"text":"**可以**","private":"隐藏"}\n```' }));
-  assert.deepEqual(await generate(env, { mode: 'summary', messages }, wrapped), { text: '**可以**' });
+  for (const text of ['{"text":"示例","other":1}', '[{"text":"示例"}]', '{}', '```json\n{"summary":"**可以**"}\n```']) {
+    const provider = mock(() => response(null, { content: text }));
+    assert.deepEqual(await generate(env, { mode: 'summary', messages }, provider), { text });
+  }
 });
 
 test('project chat and summary use the authorized business project and never ask for a ticket', async () => {
   const messages = [{ role: 'user', text: '告诉我todo画面左侧的电子申请做成展示权限是什么' }];
-  const provider = mock({ text: '说明'.repeat(2200) });
+  const provider = mock(() => response(null, { content: '说明'.repeat(2200) }));
   const options = { ...provider, projectKey: 'SMAROMU', projectName: 'ROMU 労務' };
   for (const mode of ['chat', 'summary']) {
     const result = await generate({ ...env, ALLOW_SOURCE: 'true' }, { mode, messages }, options);
@@ -137,6 +139,23 @@ test('project chat and summary use the authorized business project and never ask
     assert.deepEqual(JSON.parse(user.content[0].text), { project: { key: 'SMAROMU', name: 'ROMU 労務' }, messages });
   }
   assert.throws(() => prepareGenerate(env, { mode: 'chat', messages, project: 'other' }, options), status(400));
+});
+
+test('chat image inputs require a supporting model, corresponding user screenshot and valid compressed image', async () => {
+  const pictures = [image];
+  const visual = { ...env, models: [{ id: env.MODEL_NAME, vision: true }] };
+  const body = { mode: 'chat', pictures, messages: [{ role: 'user', text: '图中是什么？',
+    images: [{ name: image.name, text: '用户截图' }] }] };
+  const provider = mock(() => response(null, { content: '看到了截图。' }));
+  assert.throws(() => prepareGenerate(env, body, provider), status(400));
+  for (const invalid of [[image, image], [{ ...image, name: 'other.png' }], [{ ...image, dataUrl: 'https://example.org' }]]) {
+    assert.throws(() => prepareGenerate(visual, { ...body, pictures: invalid }, provider), status(400));
+  }
+  assert.deepEqual(await generate(visual, body, provider), { text: '看到了截图。' });
+  const [wire] = provider.calls;
+  assert.equal(wire.body.messages[1].content[1].image_url.url, png);
+  assert.equal(wire.body.max_tokens, 32768);
+  assert.equal(wire.body.messages[1].content[0].text.includes(png), false);
 });
 
 test('draft requests use only the pinned model, shared writing rules, category and template, with no tools or raw output', async () => {
